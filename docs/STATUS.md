@@ -58,12 +58,17 @@ remain open. Scope approval does not approve critical dependencies or select a s
 
 ## Risks and next steps
 
-No functional software exists. Detailed product requirements, numeric performance
-targets, capture/codec/UI/transport technologies and peer trust contracts are unconfirmed.
+Detailed product requirements, numeric performance targets, codec, transport,
+receiver UI and peer trust contracts remain open.
 Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 compared
 capture, codec, transport and UI options and verified the local Windows prerequisites.
 `GraphicsCaptureSession.IsSupported()` returned `True` without starting a capture.
 See the [evaluation](DESKTOP-EVALUATION.md) for the SDK, GPU and validation evidence.
-TASK-003 awaits approval of the [first capture dependency and design](decisions/ADR-001-windows-capture.md).
+The owner approved the [capture dependency and design](decisions/ADR-001-windows-capture.md).
+TASK-003 implemented the Windows capture diagnostic with an explicit picker, Stop
+control and a bounded metadata queue. `cargo fmt`, `cargo check`, strict Clippy,
+two unit tests, the release build and an idle startup/shutdown smoke check passed.
+Live source selection, resize and teardown during capture are `NOT_EXECUTED`.
+See [the interactive capture check](TESTING.md#interactive-capture-check).
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.

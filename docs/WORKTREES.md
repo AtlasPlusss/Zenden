@@ -47,5 +47,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Review and validation covered sources, SDK and runtime prerequisites, document
   links and whitespace. The evaluation is integrated locally into `develop`.
 
-No specialized agents or secondary worktrees are active. TASK-003 awaits approval
-of the capture design and critical dependency in ADR-001.
+## Capture diagnostic — TASK-003
+
+- Master Agent used the primary worktree on `feature/task-003-capture-diagnostic`,
+  based on `develop` at `2845c55`. The task owned the Cargo manifest and lockfile,
+  the diagnostic source and the relevant project documentation.
+- Automated validation passed. The diagnostic is integrated locally into `develop`.
+  Interactive capture acceptance remains in review.
+
+No specialized agents or secondary worktrees are active.

@@ -1,15 +1,17 @@
 # ADR-001 — Windows capture diagnostic
 
-Status **PROPOSED**, 2026-12-11. The Windows x64 MVP scope is already approved.
+Status **ACCEPTED**, 2026-12-11. The owner approved the Windows x64 MVP and
+the native dependency for TASK-003.
 
-## Decision requested
+## Decision
 
-Approve the [`windows` crate](https://github.com/microsoft/windows-rs) as the native
-dependency for TASK-003. Use Windows Graphics Capture and Direct3D 11 in a single
+Use the [`windows` crate](https://github.com/microsoft/windows-rs) for Windows Graphics
+Capture and Direct3D 11 in a single
 Rust crate with a small Win32 window. Start with **Select and start**, the Windows
 picker, a visible capture state and **Stop**. The diagnostic reports metadata and
 timings from a selected source. Its consumer runs locally in the same process.
-Review the chosen crate release and lockfile when adding it. Enable only the
+Use `windows` 0.62.2 with the matching `windows-future` 0.3.2 for the picker operation.
+Pin the resolved dependency graph in Cargo.lock. Enable only the
 WinRT, Win32 and Direct3D features required by the diagnostic. The upstream project
 offers MIT and Apache-2.0 licensing. Win32/WinRT interop and resource lifetimes
 belong behind the platform module boundary.
@@ -27,7 +29,7 @@ the Win32 window as the picker owner through `IInitializeWithWindow`. Check
 `GraphicsCaptureSession::IsSupported`, handle picker cancellation separately from
 failure, and keep the system capture border enabled. See the [Win32 samples](https://github.com/microsoft/Windows.UI.Composition-Win32-Samples).
 
-## Proposed frame and session contract
+## Frame and session contract
 
 - The diagnostic supports one source at a time. `Idle → Selecting → Starting →
   Active → Stopping → Idle`. Picker cancellation returns to `Idle`. Closing the
