@@ -15,7 +15,9 @@
 ## TASK-002 — Evaluate first desktop vertical slice
 
 - Priority: P1; complexity: medium; impact: architecture; risk: native/media/licensing.
-- Owner: Master Agent; status: READY; branch/worktree: not created.
+- Owner: Master Agent; status: COMPLETED for evaluation. Branch
+  `docs/task-002-desktop-evaluation`; primary worktree. See the
+  [evaluation](DESKTOP-EVALUATION.md) and [ADR-001](decisions/ADR-001-windows-capture.md).
 - Dependencies: TASK-001 complete. Windows x64 sender/diagnostic receiver scope approved
   by the owner on 2026-12-11; critical technology decisions remain open.
 - Scope: research current primary docs, compare capture/UI/codec/transport options,
@@ -28,7 +30,8 @@
 
 - Priority: P1; complexity: medium; impact: first runnable slice; risk: native/GPU.
 - Owner: future capture specialist; status: BLOCKED; branch/worktree: not created.
-- Dependencies: accepted TASK-002 target/backend and frame/cancellation contracts.
+- Dependencies: owner approval to add the critical `windows` dependency and use
+  the capture design in [ADR-001](decisions/ADR-001-windows-capture.md).
 - Proposed acceptance: explicit start/stop and source, bounded frames, no hidden capture,
   meaningful errors and actual target-machine build/capture validation.
 

@@ -60,7 +60,10 @@ remain open. Scope approval does not approve critical dependencies or select a s
 
 No functional software exists. Detailed product requirements, numeric performance
 targets, capture/codec/UI/transport technologies and peer trust contracts are unconfirmed.
-Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 is ready
-for technology/contract evaluation; TASK-003 remains blocked on those choices.
+Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 compared
+capture, codec, transport and UI options and verified the local Windows prerequisites.
+`GraphicsCaptureSession.IsSupported()` returned `True` without starting a capture.
+See the [evaluation](DESKTOP-EVALUATION.md) for the SDK, GPU and validation evidence.
+TASK-003 awaits approval of the [first capture dependency and design](decisions/ADR-001-windows-capture.md).
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.
