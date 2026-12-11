@@ -29,13 +29,30 @@
 ## TASK-003 — Implement approved capture diagnostic
 
 - Priority: P1; complexity: medium; impact: first runnable slice; risk: native/GPU.
-- Owner: Master Agent. Status: IN_REVIEW, pending interactive capture validation.
+- Owner: Master Agent. Status: VALIDATED for the basic capture path. The owner
+  confirmed it works. Individual resize and teardown scenarios remain unreported.
   Branch `feature/task-003-capture-diagnostic`, primary worktree.
 - The owner approved the dependency and capture design in
   [ADR-001](decisions/ADR-001-windows-capture.md).
 - Release build, Clippy, two automated tests and idle window startup/shutdown passed.
   The [interactive acceptance check](TESTING.md#interactive-capture-check) covers
   picker cancellation, real capture, resizing and teardown.
+
+## TASK-004 — Verify the synthetic sender and receiver over loopback
+
+- Priority: P1. Owner: Master Agent. Status: COMPLETED. Branch
+  `feature/task-004-synthetic-loopback`, primary worktree.
+- Acceptance: send 30 generated BGRA8 frames, validate payloads at the receiver,
+  enforce dimensions, lengths and session deadlines, and detect disconnection.
+- Automated checks and release executable run passed. See [PROTOCOL.md](PROTOCOL.md).
+
+## TASK-005 — Evaluate a native codec round trip
+
+- Priority: P1. Status: PROPOSED for owner decision. Candidate: Media Foundation
+  H.264 on synthetic input in the same process. Define output profiles and measure
+  BGRA-to-NV12 conversion, encode, decode, bitrate and frame integrity on the target.
+- Compare the measured result with requirements before selecting any product codec.
+  Codec distribution and patent terms require a separate review before packaging.
 
 ## Parallelism and ownership
 

@@ -1,7 +1,8 @@
 # Initial architecture assessment
 
 The owner approved the Windows x64 MVP and the native capture diagnostic.
-The current implementation covers local capture metadata in a single Rust process.
+The current implementation covers local capture metadata and a separate synthetic
+sender-to-receiver test. See the [loopback contract](PROTOCOL.md).
 Codec, transport and receiver technology choices remain open.
 
 ## Approved desktop MVP scope
@@ -39,7 +40,7 @@ present their trade-offs and obtain required dependency/architecture approval fi
 | Packaging | Toolchain/native prerequisites and distribution requirements | Only after a runnable slice exists |
 
 The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates and
-records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) proposes
+records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) defines
 the first capture dependency and defines frame ownership, cancellation and the
 diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
 session and bounded metadata slot. `src/desktop.rs` owns the picker and controls.

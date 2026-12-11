@@ -7,6 +7,9 @@ Run `cargo run --locked` on Windows. Choose **Select and start**, then pick a wi
 or display in the Windows selector. Use **Stop** to end the session. See the
 [validation guide](docs/TESTING.md) for an interactive check with a test window.
 
+Run `cargo run --locked --bin zenden-loopback` to send and verify 30 generated
+BGRA8 frames over a TCP connection on this machine. See the [loopback format](docs/PROTOCOL.md).
+
 Start with [project instructions](docs/AGENTS.md), [current status](docs/STATUS.md),
 [proposed architecture](docs/ARCHITECTURE.md), and [tasks](docs/TASKS.md).
 
