@@ -37,9 +37,10 @@ present their trade-offs and obtain required dependency/architecture approval fi
 | Desktop UI | Native/Rust UI choices; lifecycle integration, accessibility, distribution | Demonstrate engine boundary first |
 | Packaging | Toolchain/native prerequisites and distribution requirements | Only after a runnable slice exists |
 
-These are evaluation categories, not selected dependencies or current compatibility
-claims. TASK-002 must consult current primary documentation before recommending APIs
-or crates. No external technology research or dependency selection was done in phase 0.
+The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates and
+records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) proposes
+the first capture dependency and defines frame ownership, cancellation and the
+diagnostic acceptance checks. The capture dependency awaits owner approval.
 
 ## Acceptance proposal
 
