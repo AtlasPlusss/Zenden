@@ -56,7 +56,9 @@ software release. No application technology has been approved by this baseline.
 The audited repository initially contained only .git, no commits and no source code.
 Rust/Cargo stable MSVC x64 are installed on Windows 11. See STATUS.md for evidence.
 No Cargo crate/workspace, dependencies, codec, framework or transport exists yet.
-ARCHITECTURE.md describes proposals only. Keep engine logic independent of the GUI,
+On 2026-12-11 the owner approved Windows x64 with a Rust sender and a desktop
+diagnostic receiver before mobile development. ARCHITECTURE.md records this scope;
+its technology/implementation architecture remains proposed. Keep engine logic independent of the GUI,
 Android, external services, and unnecessary platform/protocol coupling. Consider
 capture, frame processing, encoder/decoder, transport/protocol, sessions, security,
 UI, platform integration, configuration and diagnostics as responsibilities; do not
@@ -87,6 +89,10 @@ Release branches may use dotted version numbers. Features/fixes normally start f
 develop; release fixes start from their release; hotfixes start from main. Approved
 hotfixes must reach develop and active releases too. Release branches accept only
 release fixes, versions, docs, validation and packaging, not unrelated features.
+After an owner-approved release reaches main and receives its authorized tag, merge
+the pertinent release changes back into develop. spike/ branches are investigations:
+evaluate their results before deciding whether any changes belong in development;
+never integrate experimental work automatically.
 
 Every commit including merge commits uses <type>(<scope>): <description>, English,
 imperative, concise (prefer <=72 characters), lowercase where practical, no terminal

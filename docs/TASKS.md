@@ -5,7 +5,7 @@
 - Priority: P1; complexity: medium; impact: project-wide; risk: low (documentation/Git only).
 - Owner: Master Agent; dependencies: none; branch: chore/task-001-repository-foundations.
 - Worktree: primary repository, see WORKTREES.md.
-- Status: IN_PROGRESS until commit, integration and documentation review finish.
+- Status: IN_REVIEW; initial baseline 3cec855, independent QA and closing integration in progress.
 - Acceptance: preserve existing work; audit Git/toolchain; establish permanent refs;
   record all permanent instructions, scope, architecture proposals, risks and executable
   next steps; local Conventional Commit; review and validate resulting Git state.
@@ -15,7 +15,8 @@
 
 - Priority: P1; complexity: medium; impact: architecture; risk: native/media/licensing.
 - Owner: Master Agent; status: PLANNED; branch/worktree: not created.
-- Dependencies: TASK-001; proposed platform/MVP confirmation before implementation.
+- Dependencies: TASK-001 closure. Windows x64 sender/diagnostic receiver scope approved
+  by the owner on 2026-12-11; critical technology decisions remain open.
 - Scope: research current primary docs, compare capture/UI/codec/transport options,
   verify native build prerequisites, present critical choices and define frame/session
   contracts plus a controlled validation plan. No application implementation yet.

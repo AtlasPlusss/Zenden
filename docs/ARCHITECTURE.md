@@ -1,12 +1,12 @@
 # Initial architecture assessment
 
-Status: PROPOSED, 2026-12-11. No implementation or critical technology decision exists.
+Status: MVP SCOPE APPROVED by the owner on 2026-12-11; implementation architecture
+and critical technology choices remain PROPOSED. No implementation exists.
 
-## Proposed desktop MVP
+## Approved desktop MVP scope
 
-Start with a Rust desktop sender and a diagnostic desktop receiver, independently of
-mobile software. Windows x64 is the proposed first target because it is the available
-development environment; this is not an approved platform commitment. Local controlled
+The owner approved a Rust desktop sender and a diagnostic desktop receiver on Windows
+x64 before mobile development on 2026-12-11. Local controlled
 testing comes before authenticated LAN operation. No Internet exposure or discovery
 service is needed for the first experiment.
 
@@ -15,7 +15,8 @@ stop. A bounded pipeline carries timestamped frames through processing/encoding 
 transport to a diagnostic decoder/renderer. Disconnect and stop release resources;
 slow consumers cannot grow queues indefinitely. Start with modules in one crate if
 adequate; split crates only when isolation or dependencies justify it. The engine must
-be testable without the GUI. No implementation is authorized by a proposal alone.
+be testable without the GUI. Scope approval does not select the critical technologies;
+present their trade-offs and obtain required dependency/architecture approval first.
 
 ## Contracts required before implementation
 
