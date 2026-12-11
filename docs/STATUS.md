@@ -31,10 +31,18 @@ artifact ignores, architecture/MVP proposal, roadmap, task register, validation 
 and worktree registry. No app or dependency has been introduced. Critical technology
 choices are deliberately still proposals, as required by the owner mandate.
 
-Git setup and review are IN_PROGRESS until the foundation commit and final checks.
-The empty repository permits a shared documentation-only baseline for main/develop;
-this is initialization, not application release or integration into an existing main.
-All subsequent work targets develop through reviewed task branches.
+Foundation work is COMPLETED. Initial documentation baseline: 3cec855. main remains
+at that baseline; develop contains the owner-approved MVP scope (fb3ddd7), verified
+Gitflow corrections and independent QA report (cdafb31), integrated with --no-ff
+merges 3d134c4 and 602e6fb. main/develop initialization was not a software release.
+No later main integration, push or tag occurred. The QA worktree and both merged
+temporary branches were safely removed after clean-state/ancestry verification.
+This closeout is recorded on docs/task-001-foundation-closeout and merged to develop;
+resolve the final closeout commit with Git rather than a self-referential hash.
+
+Owner decision, 2026-12-11: Windows x64 with Rust sender and a desktop diagnostic
+receiver is approved before mobile development. Capture/codec/UI/transport choices
+remain open. Scope approval does not approve critical dependencies or select a stack.
 
 ## Validation
 
@@ -42,16 +50,17 @@ All subsequent work targets develop through reviewed task branches.
 | --- | --- | --- |
 | Initial Git/remote/toolchain audit | PASSED | Commands described above |
 | Standalone MSVC Rust compile/link/run | PASSED | Temporary executable ran successfully |
-| Documentation links/whitespace | NOT_EXECUTED | Run before foundation commit |
-| Independent foundation review | NOT_EXECUTED | Launch only after a committed baseline exists |
+| Documentation links/whitespace | PASSED | Local file links and git diff --check; rechecked after integration |
+| Independent foundation review | PASSED | /root/foundation_qa report cdafb31; two P2 rule omissions corrected and verified |
+| Git integration and cleanup | PASSED | --no-ff merges, ancestry and clean QA worktree checks; no forced operations |
 | Zenden fmt/check/clippy/tests/release | NOT_EXECUTED | No Cargo project exists |
 | Capture, codecs, rendering, streaming, security runtime, performance | NOT_EXECUTED | No implementation; no capture was initiated |
 
 ## Risks and next steps
 
-No functional software exists. Product requirements, first target OS, numeric performance
+No functional software exists. Detailed product requirements, numeric performance
 targets, capture/codec/UI/transport technologies and peer trust contracts are unconfirmed.
-See TASK-002 for evaluation work and TASK-003 for blocked implementation. Confirm the
-proposed Windows-first sender/diagnostic-receiver MVP before implementing that scope.
+Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 is ready
+for technology/contract evaluation; TASK-003 remains blocked on those choices.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.
