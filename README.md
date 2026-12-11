@@ -7,3 +7,5 @@ Start with [project instructions](docs/AGENTS.md), [current status](docs/STATUS.
 [proposed architecture](docs/ARCHITECTURE.md), and [tasks](docs/TASKS.md).
 
 The current priority is desktop development. Android/Kotlin requires explicit owner authorization.
+
+.
