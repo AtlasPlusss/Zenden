@@ -1,0 +1,48 @@
+# Initial architecture assessment
+
+Status: PROPOSED, 2026-12-11. No implementation or critical technology decision exists.
+
+## Proposed desktop MVP
+
+Start with a Rust desktop sender and a diagnostic desktop receiver, independently of
+mobile software. Windows x64 is the proposed first target because it is the available
+development environment; this is not an approved platform commitment. Local controlled
+testing comes before authenticated LAN operation. No Internet exposure or discovery
+service is needed for the first experiment.
+
+An explicit user action selects a capture source, starts a visible session, and permits
+stop. A bounded pipeline carries timestamped frames through processing/encoding and
+transport to a diagnostic decoder/renderer. Disconnect and stop release resources;
+slow consumers cannot grow queues indefinitely. Start with modules in one crate if
+adequate; split crates only when isolation or dependencies justify it. The engine must
+be testable without the GUI. No implementation is authorized by a proposal alone.
+
+## Contracts required before implementation
+
+- Frame: dimensions, stride, pixel format, timestamp clock, ownership and maximum size.
+- Capture: source enumeration/selection, consent, start/stop, failures and release rules.
+- Pipeline: capacity, stale-frame policy, cancellation and stage error propagation.
+- Session: idle/starting/active/stopping/failed transitions, peer trust and shutdown.
+- Wire: version, lengths, byte order, message limits, timeouts, framing and authentication.
+- Metrics: stage durations and drops, including hardware and test-condition metadata.
+
+## Technology decisions still open
+
+| Area | Evaluation required | Gate |
+| --- | --- | --- |
+| Capture | Native Windows APIs versus maintained Rust adapters; consent, GPU, copy costs | Confirm first target and present trade-offs |
+| Media | Hardware/software codec and format options; latency, license, receiver support | Present benchmark plan and license implications |
+| Transport | Established TCP/UDP/QUIC/WebRTC approaches; trust, encryption, complexity | Define trust model and local test limits |
+| Desktop UI | Native/Rust UI choices; lifecycle integration, accessibility, distribution | Demonstrate engine boundary first |
+| Packaging | Toolchain/native prerequisites and distribution requirements | Only after a runnable slice exists |
+
+These are evaluation categories, not selected dependencies or current compatibility
+claims. TASK-002 must consult current primary documentation before recommending APIs
+or crates. No external technology research or dependency selection was done in phase 0.
+
+## Acceptance proposal
+
+Demonstrate one explicitly selected source reaching a diagnostic receiver, user stop,
+visible state, bounded memory behavior, disconnect recovery and documented measurements.
+Set numerical latency/FPS/quality goals only after baseline measurement on named hardware.
+LAN use requires an accepted trust/authentication design; a phone is not required.
