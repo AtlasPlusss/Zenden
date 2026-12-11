@@ -1,7 +1,8 @@
 # Initial architecture assessment
 
-Status: MVP SCOPE APPROVED by the owner on 2026-12-11; implementation architecture
-and critical technology choices remain PROPOSED. No implementation exists.
+The owner approved the Windows x64 MVP and the native capture diagnostic.
+The current implementation covers local capture metadata in a single Rust process.
+Codec, transport and receiver technology choices remain open.
 
 ## Approved desktop MVP scope
 
@@ -40,7 +41,8 @@ present their trade-offs and obtain required dependency/architecture approval fi
 The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates and
 records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) proposes
 the first capture dependency and defines frame ownership, cancellation and the
-diagnostic acceptance checks. The capture dependency awaits owner approval.
+diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
+session and bounded metadata slot. `src/desktop.rs` owns the picker and controls.
 
 ## Acceptance proposal
 

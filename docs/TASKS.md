@@ -29,11 +29,13 @@
 ## TASK-003 — Implement approved capture diagnostic
 
 - Priority: P1; complexity: medium; impact: first runnable slice; risk: native/GPU.
-- Owner: future capture specialist; status: BLOCKED; branch/worktree: not created.
-- Dependencies: owner approval to add the critical `windows` dependency and use
-  the capture design in [ADR-001](decisions/ADR-001-windows-capture.md).
-- Proposed acceptance: explicit start/stop and source, bounded frames, no hidden capture,
-  meaningful errors and actual target-machine build/capture validation.
+- Owner: Master Agent. Status: IN_REVIEW, pending interactive capture validation.
+  Branch `feature/task-003-capture-diagnostic`, primary worktree.
+- The owner approved the dependency and capture design in
+  [ADR-001](decisions/ADR-001-windows-capture.md).
+- Release build, Clippy, two automated tests and idle window startup/shutdown passed.
+  The [interactive acceptance check](TESTING.md#interactive-capture-check) covers
+  picker cancellation, real capture, resizing and teardown.
 
 ## Parallelism and ownership
 

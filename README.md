@@ -1,7 +1,11 @@
 # Zenden
 
-Rust desktop screen-streaming project, currently in the audit and architecture stage.
-There is no application, Cargo manifest, capture backend, or network service yet.
+Rust desktop screen-streaming project. The Windows x64 capture diagnostic displays
+frame dimensions, sample rate and metadata replacements for a selected source.
+
+Run `cargo run --locked` on Windows. Choose **Select and start**, then pick a window
+or display in the Windows selector. Use **Stop** to end the session. See the
+[validation guide](docs/TESTING.md) for an interactive check with a test window.
 
 Start with [project instructions](docs/AGENTS.md), [current status](docs/STATUS.md),
 [proposed architecture](docs/ARCHITECTURE.md), and [tasks](docs/TASKS.md).
