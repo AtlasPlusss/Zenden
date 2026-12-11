@@ -53,6 +53,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   based on `develop` at `2845c55`. The task owned the Cargo manifest and lockfile,
   the diagnostic source and the relevant project documentation.
 - Automated validation passed. The diagnostic is integrated locally into `develop`.
-  Interactive capture acceptance remains in review.
+  The owner confirmed it works. Detailed interactive scenarios remain unreported.
+
+## Synthetic loopback — TASK-004
+
+- Master Agent used the primary worktree on `feature/task-004-synthetic-loopback`,
+  based on `develop` at `7829a04`. The task owned the standalone loopback binary,
+  protocol documentation and related project records.
+- Tests, strict Clippy and release run passed. Integrated into local `develop`.
 
 No specialized agents or secondary worktrees are active.

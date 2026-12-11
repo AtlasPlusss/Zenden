@@ -68,7 +68,11 @@ The owner approved the [capture dependency and design](decisions/ADR-001-windows
 TASK-003 implemented the Windows capture diagnostic with an explicit picker, Stop
 control and a bounded metadata queue. `cargo fmt`, `cargo check`, strict Clippy,
 two unit tests, the release build and an idle startup/shutdown smoke check passed.
-Live source selection, resize and teardown during capture are `NOT_EXECUTED`.
-See [the interactive capture check](TESTING.md#interactive-capture-check).
+The owner reported that the capture diagnostic works. Individual interactive
+scenarios such as resize and teardown were not reported separately.
+TASK-004 verified 30 synthetic 320 × 180 BGRA8 frames over loopback, totaling
+6,912,000 payload bytes in a 20.6 ms release run. Five automated tests and strict
+Clippy passed. The timing covers generation, local TCP and verification, without
+live capture, a codec or rendering. See the [loopback contract](PROTOCOL.md).
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.
