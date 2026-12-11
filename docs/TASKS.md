@@ -5,7 +5,8 @@
 - Priority: P1; complexity: medium; impact: project-wide; risk: low (documentation/Git only).
 - Owner: Master Agent; dependencies: none; branch: chore/task-001-repository-foundations.
 - Worktree: primary repository, see WORKTREES.md.
-- Status: IN_REVIEW; initial baseline 3cec855, independent QA and closing integration in progress.
+- Status: COMPLETED. Baseline 3cec855, scope/corrections fb3ddd7, independent QA
+  cdafb31; integrated into develop as 3d134c4 and 602e6fb. QA worktree cleaned safely.
 - Acceptance: preserve existing work; audit Git/toolchain; establish permanent refs;
   record all permanent instructions, scope, architecture proposals, risks and executable
   next steps; local Conventional Commit; review and validate resulting Git state.
@@ -14,8 +15,8 @@
 ## TASK-002 — Evaluate first desktop vertical slice
 
 - Priority: P1; complexity: medium; impact: architecture; risk: native/media/licensing.
-- Owner: Master Agent; status: PLANNED; branch/worktree: not created.
-- Dependencies: TASK-001 closure. Windows x64 sender/diagnostic receiver scope approved
+- Owner: Master Agent; status: READY; branch/worktree: not created.
+- Dependencies: TASK-001 complete. Windows x64 sender/diagnostic receiver scope approved
   by the owner on 2026-12-11; critical technology decisions remain open.
 - Scope: research current primary docs, compare capture/UI/codec/transport options,
   verify native build prerequisites, present critical choices and define frame/session

@@ -1,37 +1,43 @@
-# Worktree and agent registry
+﻿# Worktree and agent registry — 2026-12-11
 
-Secondary worktree root: C:/Users/benja/Desktop/ATLAS/zendenProject/Zenden-worktrees.
-It is outside the repository, initially absent, and will be created only for a ready task.
+Secondary root: C:/Users/benja/Desktop/ATLAS/zendenProject/Zenden-worktrees, outside
+tracked files. The only secondary worktree was created for QA and safely removed.
 
-## Primary foundation / integration worktree
+## Primary integration worktree
 
-- Task ID: TASK-001.
+- Task ID: TASK-001, COMPLETED.
 - Agent ID / role: /root, Master Agent.
 - Path: C:/Users/benja/Desktop/ATLAS/zendenProject/Zenden.
-- Initial branch/base: unborn main; no base commit exists.
-- Work branch: chore/task-001-repository-foundations (to be created before commit).
-- Intended integration branch: develop; main/develop will share the initial
-  documentation baseline only. Later main integrations require owner authorization.
-- Current commit: unborn during initial audit; resolve actual HEAD with git rev-parse HEAD.
-- Status: IN_PROGRESS.
-- Owned modules: repository administration and central documentation.
-- Allowed files: AGENTS.md, README.md, .gitignore, docs/**.
-- Restricted files: no unrelated or application files; no remote publication.
-- Dependencies: none.
-- Validation: native standalone probe PASSED; documentation review pending.
-- Integration: initial baseline pending, then develop is the Master integration checkout.
+- Integration branch: develop; initial base: unborn main, no previous commit.
+- Initial work branch: chore/task-001-repository-foundations; baseline 3cec855;
+  final work commit fb3ddd7; merged as 3d134c4, then safely deleted.
+- Documentation closeout branch: docs/task-001-foundation-closeout; created from
+  develop at 602e6fb. Closeout is merged with --no-ff then safely deleted; final
+  exact HEAD can be obtained with git rev-parse develop (avoids a self-reference).
+- Current checkout after closeout: develop. main stays at baseline 3cec855.
+- Owned modules: administration, architecture, shared contracts and central docs.
+- Allowed files during foundation: AGENTS.md, README.md, .gitignore, docs/**.
+- Restricted: unrelated/application files, remote publication, later main integration.
+- Dependencies: none for foundation; TASK-002 now ready for evaluation only.
+- Validation: native standalone probe, links, whitespace and independent QA PASSED.
+- Integration: foundation/corrections/review incorporated; no application exists.
 
-## Planned independent QA review
+## Independent QA review — CLOSED
 
-- Task ID: TASK-001 (independent review subtask).
-- Agent ID: not assigned; role: QA reviewer; status: PLANNED, not active.
-- Branch: test/task-001-foundation-review.
-- Path: C:/Users/benja/Desktop/ATLAS/zendenProject/Zenden-worktrees/test-task-001-foundation-review.
-- Base branch/commit: develop at the committed documentation baseline (not yet created).
-- Allowed files: docs/agent-reports/task-001-foundation-review.md only.
-- Restricted: all central docs, configuration and application files; reviewer must not integrate.
-- Dependencies: completed baseline, actual branch/worktree verification, self-contained assignment.
-- Validation/integration: pending activation; no code or dependency changes expected.
+- Task ID: TASK-001, review subtask.
+- Agent ID / role: /root/foundation_qa, QA reviewer; finished, no active task.
+- Branch: test/task-001-foundation-review; safely deleted after integration.
+- Former path: C:/Users/benja/Desktop/ATLAS/zendenProject/Zenden-worktrees/test-task-001-foundation-review.
+- Base branch: develop; base commit: 3cec8559af40fece5183ad7acbe576433fad5664.
+- Final commit: cdafb3135c3aa96465533c9453c72105dd388ca7.
+- Allowed file: docs/agent-reports/task-001-foundation-review.md only.
+- Restricted: every other file and all integration/remote actions.
+- Dependencies: committed foundation and original owner mandate.
+- Validation: documentation links/whitespace and correction review PASSED; application
+  tests NOT_EXECUTED because no Cargo application exists.
+- Integration: --no-ff merge 602e6fb; Master inspected full report diff and commit.
+- Cleanup: ancestry and clean-state checks passed, agent finished, git worktree remove
+  and git branch -d succeeded; no forced removal or unknown work deletion.
 
-No feature/mobile agents or worktrees are active. Close a review worktree only after
-delivery, reviewed merge, validation and verification of clean merged owned state.
+No feature/mobile agents or secondary worktrees are active. Critical technologies and
+TASK-003 implementation stay gated by TASK-002 evaluation; no speculative branches exist.
