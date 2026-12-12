@@ -99,5 +99,9 @@ closes. The synthetic loopback diagnostic remains a separate mode. See the
 Strict Clippy, 14 tests and the release build passed. The separate release
 receiver decoded a synthetic frame from inherited standard input and exited
 on EOF. Live source selection and closing either window remain interactive checks.
-Present critical dependency/architecture trade-offs before selecting them; no push,
-official tag, release, mobile work or main integration is authorized.
+TASK-014 separates the Windows Rust project and the Android Kotlin project. Android
+debug build and lint passed. The emulator decoded all 24 synthetic H.264 frames from
+the Windows sender over ADB, displayed the color pattern, recovered after a short
+disconnect and responded to Stop. All 14 Rust tests, strict Clippy and the release
+build passed from `windows/`. The mobile test validates decoding while virtual
+display creation remains a Windows milestone.

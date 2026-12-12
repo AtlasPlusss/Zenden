@@ -10,7 +10,8 @@
 | TASK-013 · Route two extended displays independently | BLOCKED on TASK-012 | Two displays show different applications in separate desktop receivers. Closing either receiver leaves the other active. |
 
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
-toolchain assessment, reuse decisions and acceptance checks. Mobile stays deferred.
+toolchain assessment, reuse decisions and acceptance checks. The approved Android
+emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-001 — Establish audited repository foundations
 
@@ -107,6 +108,14 @@ toolchain assessment, reuse decisions and acceptance checks. Mobile stays deferr
   a source. Use an inherited pipe with bounded H.264 records and queues.
 - Verify the two shutdown directions, picker cancellation and live presentation.
   See [the private receiver check](TESTING.md#private-live-receiver).
+
+## TASK-014 — Organize platform projects and add an Android receiver
+
+- Owner: Master Agent. Status: VALIDATED. Branch `feature/task-014-android-receiver`. Windows Rust
+  code and tools live in `windows/`. The Kotlin app is in `android/`.
+- Acceptance: Windows still builds from its new location, the Android debug APK
+  builds and plays the Windows synthetic sequence on the emulator, and shared
+  documentation records how to reproduce the test.
 
 ## Parallelism and ownership
 

@@ -25,5 +25,6 @@ one or two additional displays. Host work takes priority over mobile development
 | 6 | Security review, recovery and sustained real-hardware validation | Authentication and encryption implemented early |
 | 7 | Measured optimization, packaging and release candidate | Stable validated vertical slice |
 
-Android/Kotlin is inactive until explicit authorization. Audio, remote control, recording,
+The initial Kotlin receiver and Android emulator validation are approved. This
+diagnostic runs alongside the Windows host work. Audio, remote control, recording,
 Internet/cloud and full cross-platform compatibility are outside confirmed scope.

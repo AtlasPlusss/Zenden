@@ -1,6 +1,6 @@
 # Synthetic loopback experiment
 
-Run `cargo run --locked --bin zenden-loopback`. The executable generates and
+From `windows/`, run `cargo run --locked --bin zenden-loopback`. The executable generates and
 verifies 30 BGRA8 frames (320 × 180). It creates both endpoints in one process
 and binds an ephemeral IPv4 loopback port. It verifies the accepted peer against
 its own sender socket and drops the listener after accepting the connection.

@@ -56,9 +56,9 @@ present their trade-offs and obtain required dependency/architecture approval fi
 The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates and
 records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) defines
 the first capture dependency and defines frame ownership, cancellation and the
-diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
-session and bounded metadata slot. `src/preview.rs` owns a throttled staging copy
-and produces small, owned BGRA images. `src/desktop.rs` owns the picker, controls
+diagnostic acceptance checks. `windows/src/capture.rs` owns the Direct3D device, frame pool,
+session and bounded metadata slot. `windows/src/preview.rs` owns a throttled staging copy
+and produces small, owned BGRA images. `windows/src/desktop.rs` owns the picker, controls
 and preview painting. The live worker consumes the newest reduced image, shares
 the native H.264 transform code with the synthetic diagnostic and returns an owned
 decoded image. The two handoff slots each keep at most one pending image. The
@@ -66,6 +66,10 @@ encoder, decoder and their COM runtime stay on the worker thread. Resizing
 invalidates old outputs using a generation check. Stop cancels the queue and
 retires the worker before another capture session can start. The experiment runs
 within the process.
+
+The [Kotlin diagnostic receiver](../android/README.md) consumes the same synthetic
+H.264 access units on the Android emulator through an ADB loopback forward. It
+validates decoder interoperability while virtual display creation stays on Windows.
 
 ## Acceptance proposal
 

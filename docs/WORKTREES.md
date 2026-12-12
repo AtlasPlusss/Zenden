@@ -96,5 +96,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   `496ffb0` after PR #2. Scope covered the explicit sender action, private pipe,
   child lifecycle and project validation records.
 
+## Platform layout and Android receiver — TASK-014
+
+- Master Agent worked in the primary worktree on `feature/task-014-android-receiver`,
+  created from `develop` at `496ffb0`. It incorporates the pending PR #3 and #4
+  branch heads to preserve both sets of changes during the move to `windows/`.
+- Scope covered the repository layout, Kotlin receiver, emulator verification
+  and corresponding documentation.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.
