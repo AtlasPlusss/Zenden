@@ -109,5 +109,7 @@ TASK-011 restored the pinned Windows SDK and WDK and built the Microsoft IddCx
 sample as x64 Release using a temporary toolset overlay. The unsigned driver and
 catalog were generated successfully. The topology comparison passed with the
 native baseline and simulated extension and rejected cloning, overlap and failed
-restoration fixtures. Signing, installation and real extension remain pending in
-an isolated Windows target. See [the lab](IDDCX-LAB.md).
+restoration fixtures. The pinned sample announces three monitors by default.
+The one-monitor lab variant built successfully, and the package helper signed
+its DLL and catalog and exported the public test certificate. Installation and
+real extension remain pending in an isolated Windows target. See [the lab](IDDCX-LAB.md).
