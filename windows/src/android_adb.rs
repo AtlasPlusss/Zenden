@@ -8,6 +8,14 @@ use std::time::{Duration, Instant};
 
 // CREATE_NO_WINDOW suppresses a console for adb.exe.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CHECK_RECEIVER: &str =
+    "run-as com.zenden.receiver sh -c 'test -p cache/zenden-usb-pairing && echo ready'";
+
+pub(crate) struct Phone {
+    adb: PathBuf,
+    serial: String,
+    model: String,
+}
 
 pub(crate) struct Forward {
     adb: PathBuf,
@@ -16,38 +24,11 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
-    pub(crate) fn open(requested: &str) -> io::Result<Self> {
-        let adb =
-            adb_path().ok_or_else(|| io::Error::other("Falta Android Platform-Tools (ADB)."))?;
-        let devices = execute(&adb, &["devices"])?;
-        let mut rows = devices
-            .lines()
-            .filter_map(|line| {
-                let mut columns = line.split_whitespace();
-                let serial = columns.next()?;
-                let state = columns.next()?;
-                (state == "device" || state == "unauthorized" || state == "offline")
-                    .then_some((serial, state))
-            })
-            .filter(|(serial, _)| requested.is_empty() || *serial == requested);
-        let Some((serial, status)) = rows.next() else {
-            return Err(io::Error::other(
-                "No se detectó el teléfono. Revisa el cable y la depuración USB.",
-            ));
-        };
-        if rows.next().is_some() {
-            return Err(io::Error::other(
-                "Hay varios dispositivos. Escribe el número de serie del teléfono.",
-            ));
-        }
-        if status != "device" {
-            return Err(io::Error::other(
-                "Desbloquea el teléfono y acepta el aviso de depuración USB.",
-            ));
-        }
+    pub(crate) fn open(phone: Phone) -> io::Result<Self> {
+        let Phone { adb, serial, .. } = phone;
         let output = execute(
             &adb,
-            &["-s", serial, "forward", "--no-rebind", "tcp:0", "tcp:7801"],
+            &["-s", &serial, "forward", "--no-rebind", "tcp:0", "tcp:7801"],
         )?;
         let port = output
             .lines()
@@ -55,11 +36,79 @@ impl Forward {
             .and_then(|line| line.trim().parse::<u16>().ok())
             .filter(|&port| port > 0)
             .ok_or_else(|| io::Error::other("ADB no devolvió un puerto válido."))?;
+        Ok(Self { adb, serial, port })
+    }
+
+    pub(crate) fn pairing_key(&self) -> io::Result<[u8; 16]> {
+        execute_bytes(
+            &self.adb,
+            &[
+                "-s",
+                &self.serial,
+                "exec-out",
+                "run-as",
+                "com.zenden.receiver",
+                "head",
+                "-c",
+                "16",
+                "cache/zenden-usb-pairing",
+            ],
+        )?
+        .try_into()
+        .map_err(|_| io::Error::other("Abre Zenden en Android y vuelve a intentar."))
+    }
+}
+
+impl Phone {
+    pub(crate) fn find(requested: &str) -> io::Result<Self> {
+        let adb =
+            adb_path().ok_or_else(|| io::Error::other("Falta Android Platform-Tools (ADB)."))?;
+        let devices = execute(&adb, &["devices", "-l"])?;
+        let mut rows = devices
+            .lines()
+            .filter_map(|line| {
+                let mut columns = line.split_whitespace();
+                let serial = columns.next()?;
+                let state = columns.next()?;
+                let model = columns
+                    .find_map(|field| field.strip_prefix("model:"))
+                    .unwrap_or("Android");
+                (state == "device" || state == "unauthorized" || state == "offline")
+                    .then_some((serial, state, model))
+            })
+            .filter(|(serial, _, _)| requested.is_empty() || *serial == requested);
+        let Some((serial, status, model)) = rows.next() else {
+            return Err(io::Error::other(
+                "No se detectó el teléfono. Revisa el cable y la depuración USB.",
+            ));
+        };
+        if let Some((second, _, _)) = rows.next() {
+            return Err(io::Error::other(format!(
+                "Elige el teléfono por su serie: {serial} o {second}."
+            )));
+        }
+        if status != "device" {
+            return Err(io::Error::other(
+                "Desbloquea el teléfono y acepta el aviso de depuración USB.",
+            ));
+        }
         Ok(Self {
             adb,
             serial: serial.to_owned(),
-            port,
+            model: model.chars().take(32).collect::<String>().replace('_', " "),
         })
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) fn receiver_ready(&self) -> bool {
+        execute(
+            &self.adb,
+            &["-s", &self.serial, "shell", "-T", CHECK_RECEIVER],
+        )
+        .is_ok_and(|output| output.trim() == "ready")
     }
 }
 
@@ -111,6 +160,10 @@ fn command(adb: &Path) -> Command {
 }
 
 fn execute(adb: &Path, arguments: &[&str]) -> io::Result<String> {
+    execute_bytes(adb, arguments).map(|output| String::from_utf8_lossy(&output).into_owned())
+}
+
+fn execute_bytes(adb: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
     let mut child = command(adb)
         .args(arguments)
         .stdout(Stdio::piped())
@@ -130,5 +183,5 @@ fn execute(adb: &Path, arguments: &[&str]) -> io::Result<String> {
     if !output.status.success() {
         return Err(io::Error::other("ADB no pudo abrir la conexión USB."));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }

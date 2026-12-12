@@ -10,17 +10,20 @@ repository root on Windows, build it with:
 
 ## Use one Android device as a Windows display over USB
 
-1. Install the APK on Android. Connect by USB, enable USB debugging and accept
-   the phone's prompt for this PC. Open Zenden and tap **Iniciar por USB**.
-2. Open `zenden.exe`, enter the code shown on Android and click **Compartir
-   con USB**. Select an existing window or display in the Windows picker.
-   Zenden finds ADB from the Android SDK or the Windows application path.
+1. Install the debug APK on Android. Connect by USB, enable USB debugging,
+   and accept the phone's prompt for this PC. Open Zenden on both devices.
+2. When the PC reports the phone is ready, click **Compartir con USB** and
+   select an existing window or display. Zenden finds ADB from the Android SDK
+   or the Windows application path. The apps pair automatically when capture
+   starts.
 3. For an independent display, click **Extender escritorio** and approve the
-   Windows administrator prompt. In the elevated Zenden window, enter the code
-   and click **Añadir pantalla**. Use **Extend** in Windows Display settings,
+   Windows administrator prompt. In the elevated Zenden window, click
+   **Añadir pantalla**. Use **Extend** in Windows Display settings,
    then click **Elegir pantalla** in Zenden and select the added monitor.
-4. Click **Detener** in either app to end the session. In extended mode, Windows
-   removes that session's virtual device.
+4. On Android, double-tap the video to show **Rellenar pantalla**,
+   **Volver al vídeo**, or **Salir de la transmisión**. You can also click
+   **Detener** on Windows. In extended mode, Windows removes the session's
+   virtual device.
 
 Extended mode requires a test Windows target that accepts the IddCx driver's
 test signature. A handoff EXE built with `ZENDEN_TEST_DRIVER` stages the embedded
@@ -42,7 +45,8 @@ adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.ap
 adb -s emulator-5554 shell am start -n com.zenden.receiver/.ReceiverActivity
 ```
 
-Tap **Probar patrón**. The app listens inside the emulator at `127.0.0.1:7800`.
+Open **Opciones** and tap **Probar patrón**. The app listens inside the emulator
+at `127.0.0.1:7800`.
 Forward an ephemeral Windows loopback port to it and send the synthetic video:
 
 ```powershell

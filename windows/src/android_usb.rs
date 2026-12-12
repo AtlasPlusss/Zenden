@@ -15,6 +15,9 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    pub(crate) fn automatic(port: u16, slot: u8, key: [u8; 16]) -> Self {
+        Self { port, slot, key }
+    }
     pub(crate) fn from_environment(port: &str, slot: &str) -> Result<Self> {
         let port = port
             .parse::<u16>()

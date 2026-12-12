@@ -34,6 +34,7 @@ const TIMER: usize = 1;
 
 #[cfg(test)]
 mod capture_test;
+mod usb_theme;
 
 thread_local! {
     // There is one preview control on the UI thread. Only owned, reduced images reach it.
@@ -62,10 +63,15 @@ struct AndroidDisplay {
 }
 
 struct UsbSetup {
-    controls: [HWND; 6],
+    controls: [HWND; 4],
+    heading: [HWND; 3],
     extended: bool,
     pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
     forward: Option<android_adb::Forward>,
+    discovery: Option<mpsc::Receiver<(String, bool, String)>>,
+    next_scan: Instant,
+    ready_for: Option<String>,
+    discovery_status: String,
 }
 
 impl UsbSetup {
@@ -96,47 +102,83 @@ impl UsbSetup {
             controls: [
                 field(
                     w!("STATIC"),
-                    w!("Código de Android"),
+                    w!("Serie del teléfono · opcional"),
                     label,
-                    18,
-                    155,
-                    435,
-                    24,
-                )?,
-                field(
-                    w!("EDIT"),
-                    w!(""),
-                    edit | WINDOW_STYLE(ES_PASSWORD as u32),
-                    18,
-                    181,
-                    435,
                     28,
-                )?,
-                field(
-                    w!("STATIC"),
-                    w!("Número de serie (solo con varios teléfonos)"),
-                    label,
-                    18,
-                    222,
-                    435,
+                    212,
+                    278,
                     24,
                 )?,
-                field(w!("EDIT"), w!(""), edit, 18, 248, 435, 28)?,
+                field(w!("EDIT"), w!(""), edit, 28, 240, 280, 30)?,
+                field(w!("STATIC"), w!("Pantalla"), label, 340, 212, 110, 24)?,
+                field(w!("EDIT"), w!("1"), edit, 340, 240, 110, 30)?,
+            ],
+            heading: [
+                field(w!("STATIC"), w!("Zenden"), label, 28, 20, 430, 42)?,
                 field(
                     w!("STATIC"),
-                    w!("Pantalla (1 o 2)"),
+                    w!("Pantalla Android por USB"),
                     label,
-                    18,
-                    289,
-                    435,
-                    24,
+                    29,
+                    66,
+                    410,
+                    26,
                 )?,
-                field(w!("EDIT"), w!("1"), edit, 18, 315, 70, 28)?,
+                field(w!("STATIC"), w!("Conexión USB"), label, 46, 118, 395, 26)?,
             ],
             extended,
             pending: None,
             forward: None,
+            discovery: None,
+            next_scan: Instant::now(),
+            ready_for: None,
+            discovery_status: String::new(),
         })
+    }
+
+    fn scan(&mut self) -> Result<Option<String>> {
+        let current = window_text(self.controls[1]).trim().to_owned();
+        if let Some(discovery) = self.discovery.as_ref() {
+            match discovery.try_recv() {
+                Ok((serial, ready, status)) => {
+                    self.discovery = None;
+                    if serial == current {
+                        self.ready_for = ready.then_some(serial);
+                        if self.discovery_status != status {
+                            self.discovery_status.clone_from(&status);
+                            return Ok(Some(status));
+                        }
+                        return Ok(None);
+                    }
+                    self.next_scan = Instant::now();
+                }
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => self.discovery = None,
+            }
+        }
+        if Instant::now() < self.next_scan {
+            return Ok(None);
+        }
+        self.next_scan = Instant::now() + Duration::from_secs(2);
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("zenden-usb-discovery".into())
+            .spawn(move || {
+                let (ready, message) = match android_adb::Phone::find(&current) {
+                    Ok(phone) if phone.receiver_ready() => (
+                        true,
+                        format!("{} listo. Elige cómo usar la pantalla.", phone.model()),
+                    ),
+                    Ok(_) => (
+                        false,
+                        "Teléfono detectado. Abre Zenden en Android.".to_owned(),
+                    ),
+                    Err(error) => (false, error.to_string()),
+                };
+                let _ = send.send((current, ready, message));
+            })?;
+        self.discovery = Some(receive);
+        Ok(None)
     }
 }
 
@@ -198,22 +240,34 @@ impl Window {
                 }
                 return Ok(());
             }
-            let code = window_text(setup.controls[1]);
-            let serial = window_text(setup.controls[3]);
-            let slot = window_text(setup.controls[5]);
+            let serial = window_text(setup.controls[1]);
+            let slot = match window_text(setup.controls[3]).trim() {
+                "1" => 1,
+                "2" => 2,
+                _ => return Err(Error::new(E_FAIL, "Selecciona la pantalla 1 o 2.")),
+            };
             let extended = setup.extended;
-            // Validate the form before creating a USB forward.
-            android_usb::Target::new(1, slot.trim(), &code)?;
             let (sender, pending) = mpsc::channel();
             std::thread::Builder::new()
                 .name("zenden-usb-setup".into())
                 .spawn(move || {
                     let result = (|| -> Result<_> {
-                        let forward = android_adb::Forward::open(serial.trim())?;
-                        let target = android_usb::Target::new(forward.port, slot.trim(), &code)?;
+                        let phone = android_adb::Phone::find(serial.trim())?;
+                        if !phone.receiver_ready() {
+                            return Err(Error::new(
+                                E_FAIL,
+                                "Abre Zenden y deja activo el receptor USB en Android.",
+                            ));
+                        }
                         if extended {
                             crate::virtual_display::stage_embedded_package()?;
                         }
+                        let forward = android_adb::Forward::open(phone)?;
+                        let target = android_usb::Target::automatic(
+                            forward.port,
+                            slot,
+                            forward.pairing_key()?,
+                        );
                         Ok((forward, target))
                     })();
                     let _ = sender.send(result);
@@ -281,8 +335,6 @@ impl Window {
                         pending_since: None,
                         extended: setup.extended,
                     });
-                    // The edit field belongs to this window. Remove the pairing code.
-                    unsafe { SetWindowTextW(setup.controls[1], w!(""))? };
                     self.start_selection(true)?;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -290,6 +342,14 @@ impl Window {
                     return Err(Error::new(E_FAIL, "Se interrumpió la conexión USB."));
                 }
             }
+        }
+        if let Some(setup) = self.usb_setup.as_mut()
+            && setup.pending.is_none()
+            && setup.forward.is_none()
+            && self.retiring.is_none()
+            && let Some(status) = setup.scan()?
+        {
+            self.controls(&status);
         }
         if let Some(android) = self.android.as_mut()
             && let Some(since) = android.pending_since
@@ -389,7 +449,7 @@ impl Window {
                             };
                             self.status(&format!(
                                 "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
-                                if self.android.is_some() { "Capturing for Android USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
+                                if self.android.is_some() { "Transmitiendo por USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
                                 sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
                             ));
                         }
@@ -496,7 +556,11 @@ impl Window {
                 let _ = ShowWindow(self.send, if show_send { SW_SHOW } else { SW_HIDE });
                 let _ = EnableWindow(
                     self.start,
-                    !connected && !connecting && self.retiring.is_none(),
+                    !connected
+                        && !connecting
+                        && setup.ready_for.as_deref()
+                            == Some(window_text(setup.controls[1]).trim())
+                        && self.retiring.is_none(),
                 );
                 let _ = EnableWindow(self.send, idle && !connecting && !adding_display);
                 let _ = EnableWindow(self.stop, connected || connecting);
@@ -522,6 +586,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         PREVIEW.with(|current| current.replace(None));
         release(std::mem::replace(&mut self.state, State::Idle));
+        usb_theme::remove();
     }
 }
 
@@ -588,7 +653,19 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
         }
         window.controls("Start the USB receiver on Android, then add a display.");
     } else if let Mode::AndroidSetup { extended } = mode {
-        window.usb_setup = Some(UsbSetup::create(window.hwnd, extended)?);
+        let setup = UsbSetup::create(window.hwnd, extended)?;
+        usb_theme::install(
+            [
+                (window.start, 28, 150),
+                (window.send, 188, 160),
+                (window.stop, 358, 92),
+            ],
+            &setup.heading,
+            &setup.controls,
+            window.status,
+            window.metrics,
+        );
+        window.usb_setup = Some(setup);
         unsafe {
             let _ = ShowWindow(window.preview, SW_HIDE);
             SetWindowTextW(window.hwnd, w!("Zenden · Android por USB"))?;
@@ -604,9 +681,9 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             SetWindowTextW(window.send, w!("Extender escritorio"))?;
         }
         window.controls(if extended {
-            "El modo extendido requiere que el controlador de prueba ya esté preparado en Windows."
+            "Buscando el teléfono. El modo extendido usa el controlador de prueba."
         } else {
-            "En Android, pulsa Iniciar por USB. Escribe aquí el código que muestra el teléfono."
+            "Buscando el teléfono. Abre Zenden en Android."
         });
     } else {
         window.controls("Ready. Choose a window or display to begin.");
@@ -623,6 +700,12 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                 -1 => return Err(Error::from_thread()),
                 0 => return Ok(()),
                 _ => {}
+            }
+            if window.usb_setup.is_some()
+                && message.message == WM_KEYDOWN
+                && IsDialogMessageW(window.hwnd, &message).as_bool()
+            {
+                continue;
             }
             if message.hwnd == window.hwnd {
                 let result = match message.message {
@@ -905,6 +988,9 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = usb_theme::handle(hwnd, message, wparam, lparam) {
+        return result;
+    }
     // Windows supplies a valid handle and arguments for this registered window proc.
     unsafe {
         match message {

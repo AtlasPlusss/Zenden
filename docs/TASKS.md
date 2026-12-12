@@ -9,6 +9,7 @@
 | TASK-012 · Send one virtual display to a desktop receiver | BLOCKED on TASK-011 | Capture and decode a window on the additional display with the existing video path or a verified IddCx frame source. Verify text, timing and Stop. |
 | TASK-013 · Route two extended displays independently | BLOCKED on TASK-012 | Two displays show different applications in separate desktop receivers. Closing either receiver leaves the other active. |
 | TASK-015 · Build the Windows and Android USB preview | IN_REVIEW | Create a virtual display per Android USB session, select it for capture, render it on the paired device and remove it on Stop. Two separately launched sessions use distinct display slots. Owner runs interactive acceptance. |
+| TASK-016 · Simplify USB discovery and playback | IN_REVIEW | Detect the Android receiver without entering a code, keep explicit source selection on Windows and provide immersive Android playback with double-tap controls. |
 
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
 toolchain assessment, reuse decisions and acceptance checks. The approved Android

@@ -7,16 +7,19 @@ import android.view.Surface
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 
 internal class ReceiverSession(
     private val surface: Surface,
     private val usbKey: ByteArray?,
+    private val pairingCache: File?,
     private val onStatus: (String) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
@@ -39,7 +42,9 @@ internal class ReceiverSession(
     }
 
     private fun run() {
-        val port = if (usbKey != null) AndroidUsbProtocol.PORT else SyntheticProtocol.PORT
+        val live = usbKey != null || pairingCache != null
+        val port = if (live) AndroidUsbProtocol.PORT else SyntheticProtocol.PORT
+        var pairing: UsbPairing? = null
         try {
             ServerSocket().use { server ->
                 synchronized(gate) {
@@ -48,16 +53,22 @@ internal class ReceiverSession(
                     server.reuseAddress = true
                     server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
                 }
-                report(if (usbKey != null) "En espera de Windows por USB" else "En espera en el puerto $port")
+                pairing = pairingCache?.let(UsbPairing::open)
+                if (pairing != null) server.soTimeout = 200
+                report(if (live) "En espera de Windows por USB" else "En espera en el puerto $port")
                 while (!stopped) {
-                    server.accept().use { socket ->
+                    if (pairing != null) pairing.offer()
+                    val accepted = try { server.accept() } catch (_: SocketTimeoutException) { continue }
+                    accepted.use { socket ->
                         synchronized(gate) {
                             if (stopped) return
                             connection = socket
                         }
                         try {
-                            val rendered = decode(socket)
-                            report(if (usbKey != null) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
+                            val key = pairing?.key ?: usbKey
+                            if (live && key == null) throw IOException("USB session is not paired")
+                            val rendered = decode(socket, key) { pairing?.consume() }
+                            report(if (live) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
                         } catch (_: IOException) {
                             if (!stopped) report("El emisor se desconectó o la secuencia no es válida. En espera.")
                         } catch (error: RuntimeException) {
@@ -66,7 +77,7 @@ internal class ReceiverSession(
                                 report("Error del decodificador. En espera.")
                             }
                         } finally {
-                            if (usbKey != null) onVideoVisible(false)
+                            if (live) onVideoVisible(false)
                             synchronized(gate) { connection = null }
                         }
                     }
@@ -76,16 +87,18 @@ internal class ReceiverSession(
             if (!stopped) report("No se pudo abrir el receptor local.")
         } finally {
             close()
+            pairing?.close()
             onFinished()
         }
     }
 
-    private fun decode(socket: Socket): Int {
+    private fun decode(socket: Socket, usbKey: ByteArray?, onAuthenticated: () -> Unit): Int {
         socket.soTimeout = 4_000
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val buffer = ByteArray(SyntheticProtocol.MAX_UNIT)
         if (usbKey != null) {
             AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
+            onAuthenticated()
             report("Conectado por USB. En espera de vídeo.")
         }
         fun readUnit(sequence: Long): Int? =
@@ -117,9 +130,9 @@ internal class ReceiverSession(
                         decoder.releaseOutputBuffer(index, show)
                         if (show) {
                             rendered++
+                            if (rendered == 1) onVideoVisible(true)
                             if (usbKey == null) report("Reproduciendo: $rendered / ${SyntheticProtocol.FRAMES}")
                             else if (rendered == 1) {
-                                onVideoVisible(true)
                                 report("Mostrando la pantalla de Windows")
                             }
                         }
