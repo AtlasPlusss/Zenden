@@ -43,8 +43,8 @@ develop, safely clean merged owned branches/worktrees, and maintain technical do
 Owner authorization is required for substantial purpose or fundamental approved
 architecture changes, critical dependencies or important license implications,
 language changes, mobile development, permanent feature removal, destructive Git,
-shared history rewrites, external publication, remote push (no permanent permission
-exists), integration into main, official releases/tags, changing the development
+shared history rewrites, external publication outside the GitHub workflow below,
+integration into main, official releases/tags, changing the development
 strategy, removing unmerged work, and paid external services. Prepare a concrete
 reviewable recommendation before requesting approval. Do not repeatedly ask for
 permission already provided; distinguish facts, assumptions, proposals and approvals.
@@ -83,6 +83,12 @@ the normal feature base and integration branch, administered by the Master. Pres
 existing history and primary-branch configuration. Do not force checkout a branch
 already occupied by a worktree. Create missing permanent refs only from a verified
 appropriate baseline. Keep develop reasonably stable.
+
+The owner authorizes publishing Zenden task branches to `origin` and opening GitHub
+pull requests against `develop`. Synchronize `develop` before branching. Publish the
+task branch and open its PR after validation. Use the PR for remote integration and
+refresh `develop` before starting a dependent feature. Keep unpublished work intact
+and avoid direct pushes to `develop` for feature integration.
 
 Temporary prefixes: feature/, fix/, hotfix/, release/, refactor/, perf/, docs/,
 test/, chore/, security/, spike/. Use English lowercase kebab-case descriptive names,

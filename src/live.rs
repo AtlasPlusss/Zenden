@@ -182,25 +182,10 @@ fn letterbox(image: &Image, canvas: &mut [u8]) {
 }
 
 fn to_bgra(nv12: &[u8]) -> Image {
-    let (luma, chroma) = nv12.split_at(WIDTH * HEIGHT);
-    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
-    for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let uv = (index / WIDTH / 2) * WIDTH + ((index % WIDTH) & !1);
-        let u = i32::from(chroma[uv]) - 128;
-        let v = i32::from(chroma[uv + 1]) - 128;
-        let y = 298 * (i32::from(luma[index]) - 16).max(0);
-        let component = |sum: i32| ((sum + 128) >> 8).clamp(0, 255) as u8;
-        pixel.copy_from_slice(&[
-            component(y + 541 * u),
-            component(y - 55 * u - 136 * v),
-            component(y + 459 * v),
-            255,
-        ]);
-    }
     Image {
         width: WIDTH,
         height: HEIGHT,
-        pixels,
+        pixels: crate::codec::convert_nv12::<WIDTH, HEIGHT>(nv12),
     }
 }
 

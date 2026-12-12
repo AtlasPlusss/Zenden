@@ -29,3 +29,20 @@ The reported duration includes generation, transfer and verification for all
 30 frames. It measures this local experiment and does not establish live
 capture-to-display latency. A real screen stream requires its own agreed wire
 and peer authentication design.
+
+## Independent synthetic H.264 receiver
+
+The desktop receiver binds to IPv4 loopback, accepts one sender at a time and
+creates a fresh decoder for each connection. The sender generates a fixed
+448 × 256 H.264 Baseline sequence at eight nominal frames per second. Each record
+has a 12-byte header. Bytes 0–3 are ASCII `ZDS1`, bytes 4–7 are the zero-based
+sequence, and bytes 8–11 are the payload size. Both numbers are unsigned big-endian
+32-bit integers. The payload is one H.264 access unit, at most 256 KiB. Sequence
+numbers determine presentation timestamps. The receiver requires exactly 24
+consecutive frames followed by EOF within a nine-second session deadline.
+
+The receiver checks dimensions and sampled luminance against the generated pattern.
+It keeps only the most recent decoded image for painting and discards an interrupted
+session before accepting a new one. The desktop capture path does not send data on
+this connection. The loopback framing has no peer authentication and is limited to
+the synthetic diagnostic. [Microsoft H.264 decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder)

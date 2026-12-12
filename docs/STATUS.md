@@ -88,5 +88,9 @@ produces output without waiting for another capture. Ten tests, strict Clippy,
 the release build, idle window startup/shutdown and the separate 720p and TCP
 diagnostics passed. Live paint timing and Stop behavior still need a
 user-selected source to verify on screen.
+TASK-008 split the synthetic H.264 sender and receiver across two processes. A
+Windows smoke test terminated the first sender during transfer, saw the receiver
+return to listening, and verified all 24 frames from a new sender. The receiver
+listens only on IPv4 loopback. See the [independent receiver checks](TESTING.md#independent-synthetic-receiver).
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.

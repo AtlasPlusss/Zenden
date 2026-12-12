@@ -76,6 +76,19 @@ See the [Microsoft encoder](https://learn.microsoft.com/en-us/windows/win32/medf
 [Microsoft decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder),
 and [AVC licensing program](https://www.via-la.com/licensing-programs/avc-h-264/).
 
+## Independent synthetic receiver
+
+1. Run `cargo run --locked -- --receive-synthetic 7800`. Use port `0` instead to
+   let Windows choose an available port and read it from the receiver status.
+2. In another terminal run `cargo run --locked --bin zenden-peer -- send 7800`,
+   or substitute the port shown in the receiver. The window should show a changing
+   color pattern and report 24 verified frames when the sender finishes.
+3. Run the sender again and interrupt it during the stream. Confirm the receiver
+   clears the preview, reports the interrupted session and accepts another sender.
+
+`zenden-peer verify <port>` provides a single-session console receiver for checking
+the same decoding and validation without opening the desktop window.
+
 Native toolchain checks must distinguish tools absent from PATH from tools not installed.
 Use a temporary isolated hello-world build if useful to verify the linker; it does not
 validate Zenden. Do not capture the screen as an environment probe.
