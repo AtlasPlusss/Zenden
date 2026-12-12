@@ -1,7 +1,17 @@
 # Zenden
 
-Rust desktop screen-streaming project, currently in the audit and architecture stage.
-There is no application, Cargo manifest, capture backend, or network service yet.
+Rust desktop screen-streaming project. The Windows x64 capture diagnostic displays
+frame dimensions, sample rate and a local H.264 decoded preview for a selected source.
+
+Run `cargo run --locked` on Windows. Choose **Select and start**, then pick a window
+or display in the Windows selector. Use **Stop** to end the session. See the
+[validation guide](docs/TESTING.md) for an interactive check with a test window.
+
+Run `cargo run --locked --bin zenden-loopback` to send and verify 30 generated
+BGRA8 frames over a TCP connection on this machine. See the [loopback format](docs/PROTOCOL.md).
+
+Run `cargo run --locked --release --bin zenden-codec` on Windows to verify and
+time a local H.264 round trip. See the [codec experiment](docs/TESTING.md#native-codec-experiment).
 
 Start with [project instructions](docs/AGENTS.md), [current status](docs/STATUS.md),
 [proposed architecture](docs/ARCHITECTURE.md), and [tasks](docs/TASKS.md).

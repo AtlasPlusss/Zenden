@@ -1,7 +1,10 @@
 # Initial architecture assessment
 
-Status: MVP SCOPE APPROVED by the owner on 2026-12-11; implementation architecture
-and critical technology choices remain PROPOSED. No implementation exists.
+The owner approved the Windows x64 MVP and the native capture diagnostic.
+The current implementation covers local capture metadata and preview, a separate synthetic
+sender-to-receiver test and a same-process native H.264 experiment. See the
+[loopback contract](PROTOCOL.md) and [codec results](TESTING.md#native-codec-experiment).
+Codec, transport and receiver technology choices remain open.
 
 ## Approved desktop MVP scope
 
@@ -37,9 +40,19 @@ present their trade-offs and obtain required dependency/architecture approval fi
 | Desktop UI | Native/Rust UI choices; lifecycle integration, accessibility, distribution | Demonstrate engine boundary first |
 | Packaging | Toolchain/native prerequisites and distribution requirements | Only after a runnable slice exists |
 
-These are evaluation categories, not selected dependencies or current compatibility
-claims. TASK-002 must consult current primary documentation before recommending APIs
-or crates. No external technology research or dependency selection was done in phase 0.
+The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates and
+records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) defines
+the first capture dependency and defines frame ownership, cancellation and the
+diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
+session and bounded metadata slot. `src/preview.rs` owns a throttled staging copy
+and produces small, owned BGRA images. `src/desktop.rs` owns the picker, controls
+and preview painting. The live worker consumes the newest reduced image, shares
+the native H.264 transform code with the synthetic diagnostic and returns an owned
+decoded image. The two handoff slots each keep at most one pending image. The
+encoder, decoder and their COM runtime stay on the worker thread. Resizing
+invalidates old outputs using a generation check. Stop cancels the queue and
+retires the worker before another capture session can start. The experiment runs
+within the process.
 
 ## Acceptance proposal
 

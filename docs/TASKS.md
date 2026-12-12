@@ -15,7 +15,9 @@
 ## TASK-002 — Evaluate first desktop vertical slice
 
 - Priority: P1; complexity: medium; impact: architecture; risk: native/media/licensing.
-- Owner: Master Agent; status: READY; branch/worktree: not created.
+- Owner: Master Agent; status: COMPLETED for evaluation. Branch
+  `docs/task-002-desktop-evaluation`; primary worktree. See the
+  [evaluation](DESKTOP-EVALUATION.md) and [ADR-001](decisions/ADR-001-windows-capture.md).
 - Dependencies: TASK-001 complete. Windows x64 sender/diagnostic receiver scope approved
   by the owner on 2026-12-11; critical technology decisions remain open.
 - Scope: research current primary docs, compare capture/UI/codec/transport options,
@@ -27,10 +29,52 @@
 ## TASK-003 — Implement approved capture diagnostic
 
 - Priority: P1; complexity: medium; impact: first runnable slice; risk: native/GPU.
-- Owner: future capture specialist; status: BLOCKED; branch/worktree: not created.
-- Dependencies: accepted TASK-002 target/backend and frame/cancellation contracts.
-- Proposed acceptance: explicit start/stop and source, bounded frames, no hidden capture,
-  meaningful errors and actual target-machine build/capture validation.
+- Owner: Master Agent. Status: VALIDATED for the basic capture path. The owner
+  confirmed it works. Individual resize and teardown scenarios remain unreported.
+  Branch `feature/task-003-capture-diagnostic`, primary worktree.
+- The owner approved the dependency and capture design in
+  [ADR-001](decisions/ADR-001-windows-capture.md).
+- Release build, Clippy, two automated tests and idle window startup/shutdown passed.
+  The [interactive acceptance check](TESTING.md#interactive-capture-check) covers
+  picker cancellation, real capture, resizing and teardown.
+
+## TASK-004 — Verify the synthetic sender and receiver over loopback
+
+- Priority: P1. Owner: Master Agent. Status: COMPLETED. Branch
+  `feature/task-004-synthetic-loopback`, primary worktree.
+- Acceptance: send 30 generated BGRA8 frames, validate payloads at the receiver,
+  enforce dimensions, lengths and session deadlines, and detect disconnection.
+- Automated checks and release executable run passed. See [PROTOCOL.md](PROTOCOL.md).
+
+## TASK-005 — Evaluate a native codec round trip
+
+- Priority: P1. Owner: Master Agent. Status: COMPLETED. The owner approved
+  the local Media Foundation H.264 experiment on 2026-12-12. Branch
+  `feature/task-005-native-codec-diagnostic`, primary worktree.
+- All 30 frames returned with valid timestamps, dimensions and color within the
+  synthetic test tolerance. See the [measurements](TESTING.md#native-codec-experiment).
+- Product codec and H.264 distribution terms remain open. Evaluate varied desktop
+  content and capture-to-display behavior before choosing that codec.
+
+## TASK-006 — Display the captured source locally
+
+- Priority: P1. Owner: Master Agent. Status: VALIDATED for basic live capture.
+  The owner confirmed real capture works. Detailed resize and closure checks were not reported.
+  Branch `feature/task-006-local-capture-preview`, primary worktree.
+- Reuse the system picker and display bounded BGRA previews in the desktop app.
+  Exercise aspect ratio, staging copy and stale-frame invalidation in tests.
+- The [interactive check](TESTING.md#interactive-capture-check) covers live picker,
+  content changes, resize, Stop and source closure.
+
+## TASK-007 — Preview decoded live frames
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW for live acceptance.
+  Branch `feature/task-007-live-codec-preview`, primary worktree.
+- After explicit source selection, pass the reduced captured pixels through the
+  local H.264 encoder and decoder. Draw decoded pixels and report capture callback
+  to paint timing and queue replacements. Validate a single frame and Stop first.
+- Confirm the live behavior with a benign test window. See the
+  [interactive check](TESTING.md#interactive-capture-check).
 
 ## Parallelism and ownership
 

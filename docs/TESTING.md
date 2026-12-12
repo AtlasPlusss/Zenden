@@ -1,22 +1,80 @@
 # Validation strategy
 
-There is no Cargo.toml, source or test suite. Application compilation, linting, tests,
-capture, streaming and performance validation are NOT_EXECUTED, not PASSED.
-Do not manufacture a crate or failing Cargo invocation to imply application validation.
-
 Foundation checks: inspect Git state/history/remote refs/worktrees, verify Rust tools,
 check tracked Markdown links and whitespace, review instructions against the mandate,
 and verify clean develop after integration. Record actual outcomes in STATUS.md.
 
-After an approved Cargo project exists, adapt these checks to its target/features:
+Run these checks on Windows x64 for the capture diagnostic:
 
 ```text
 cargo fmt --all -- --check
-cargo check --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release
+cargo check --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --release
 ```
+
+## Interactive capture check
+
+1. Run `cargo run --locked` and open a test window with non-sensitive content.
+2. Click **Select and start** and cancel the picker. Confirm the app returns to an
+   idle state. Open the picker again and select the test window.
+3. Change the test window content. Confirm the capture indicator is visible and
+   that the diagnostic shows the source in the preview and reports increasing
+   frame counts. Resize the test window and confirm both the reported dimensions
+   and the preview aspect ratio update. Confirm that the H.264 line reports
+   capture-to-paint time after the first decoded image, even with a static window.
+4. Click **Stop**. Confirm the indicator disappears and the preview clears.
+   Start again and close the source. Repeat once by closing Zenden
+   during capture. Record each outcome and the display scale and GPU driver.
+
+The UI reports average capture FPS, replacement count for the one-slot metadata
+queue and the age of the most recent displayed sample. These measurements do not
+describe platform drops or video delivery latency.
+
+The preview uses one staging texture and schedules at most eight readbacks per
+second at a stable source size. It keeps the aspect ratio within 448 × 256 pixels and clears the stored
+image on stop or source closure. A synthetic D3D11 WARP test covers staging copy,
+nonblocking readback and pending-image invalidation on resize. For the manual
+check, choose a separate test window to avoid a recursive display preview.
+
+The live experiment places each reduced image in a 448 × 256 canvas, converts
+it to NV12, then uses the H.264 Baseline encoder and decoder with low latency
+enabled. The UI reports elapsed time from capture callback/readback submission
+to the first successful GDI paint of that decoded image. This software timing
+does not include scanout or display latency. The replacement counter covers the
+worker's input and output slots, separately from metadata or source sampling.
+
+## Native codec experiment
+
+Run `cargo run --locked --release --bin zenden-codec` on Windows x64 with Media
+Foundation installed. The binary generates 30 synthetic 1280 × 720 BGRA8 frames,
+converts them to limited-range BT.709 NV12, and uses the built-in synchronous
+H.264 Baseline encoder and decoder. It checks the negotiated dimensions, every
+presentation timestamp, and mean luma and chroma error on each decoded frame.
+The threshold is 8/255 per channel group for this synthetic pattern.
+
+One Windows 11 run on an Intel Core i5-10300H yielded these results.
+
+| Measure | Result |
+| --- | ---: |
+| Decoded frames | 30 / 30 |
+| Mean conversion time per input frame | 2.07 ms |
+| Mean encode time per input frame | 1.10 ms |
+| Mean decode time per input frame | 0.58 ms |
+| Encoded bytes and rate at nominal 30 FPS | 167,644 bytes / 1.34 Mbit/s |
+| Worst frame mean error, luma and chroma | 0.56/255 and 1.07/255 |
+
+The bitrate target is 4 Mbit/s. The measured rate describes one second of
+synthetic material at the nominal frame rate. Timers exclude pattern generation
+and pixel verification and include output allocation and polling as applicable.
+Capture, rendering and network latency require separate measurement. The codec
+test uses no explicitly configured hardware acceleration. Check Windows edition
+support and distribution terms before any packaging decision.
+
+See the [Microsoft encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder),
+[Microsoft decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder),
+and [AVC licensing program](https://www.via-la.com/licensing-programs/avc-h-264/).
 
 Native toolchain checks must distinguish tools absent from PATH from tools not installed.
 Use a temporary isolated hello-world build if useful to verify the linker; it does not

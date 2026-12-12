@@ -44,7 +44,7 @@ Owner decision, 2026-12-11: Windows x64 with Rust sender and a desktop diagnosti
 receiver is approved before mobile development. Capture/codec/UI/transport choices
 remain open. Scope approval does not approve critical dependencies or select a stack.
 
-## Validation
+## Foundation validation snapshot
 
 | Check | Result | Evidence/limit |
 | --- | --- | --- |
@@ -58,9 +58,35 @@ remain open. Scope approval does not approve critical dependencies or select a s
 
 ## Risks and next steps
 
-No functional software exists. Detailed product requirements, numeric performance
-targets, capture/codec/UI/transport technologies and peer trust contracts are unconfirmed.
-Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 is ready
-for technology/contract evaluation; TASK-003 remains blocked on those choices.
+Detailed product requirements, numeric performance targets, codec, transport,
+receiver UI and peer trust contracts remain open.
+Windows x64 and the sender/diagnostic-receiver scope are approved. TASK-002 compared
+capture, codec, transport and UI options and verified the local Windows prerequisites.
+`GraphicsCaptureSession.IsSupported()` returned `True` without starting a capture.
+See the [evaluation](DESKTOP-EVALUATION.md) for the SDK, GPU and validation evidence.
+The owner approved the [capture dependency and design](decisions/ADR-001-windows-capture.md).
+TASK-003 implemented the Windows capture diagnostic with an explicit picker, Stop
+control and a bounded metadata queue. `cargo fmt`, `cargo check`, strict Clippy,
+two unit tests, the release build and an idle startup/shutdown smoke check passed.
+The owner reported that the capture diagnostic works. Individual interactive
+scenarios such as resize and teardown were not reported separately.
+TASK-004 verified 30 synthetic 320 × 180 BGRA8 frames over loopback, totaling
+6,912,000 payload bytes in a 20.6 ms release run. Five automated tests and strict
+Clippy passed. The timing covers generation, local TCP and verification, without
+live capture, a codec or rendering. See the [loopback contract](PROTOCOL.md).
+TASK-005 tested the owner-approved Media Foundation H.264 candidate on 2026-12-12.
+The release run decoded all 30 synthetic 720p frames and verified timestamps,
+geometry and color. See [results and limitations](TESTING.md#native-codec-experiment).
+The product codec and the live receiver integration remain open.
+TASK-006 adds a local preview of the selected capture source. It uses the existing
+Windows bindings and limits the readback cadence and preview dimensions. The
+release build, Clippy, all nine automated tests and preview control startup
+and shutdown passed. The owner then confirmed live capture.
+TASK-007 connects the captured image to the experimental H.264 encoder and
+decoder inside the process. A single-image worker test verifies that decoding
+produces output without waiting for another capture. Ten tests, strict Clippy,
+the release build, idle window startup/shutdown and the separate 720p and TCP
+diagnostics passed. Live paint timing and Stop behavior still need a
+user-selected source to verify on screen.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.

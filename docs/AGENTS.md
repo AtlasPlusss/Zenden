@@ -55,17 +55,19 @@ software release. No application technology has been approved by this baseline.
 
 The audited repository initially contained only .git, no commits and no source code.
 Rust/Cargo stable MSVC x64 are installed on Windows 11. See STATUS.md for evidence.
-No Cargo crate/workspace, dependencies, codec, framework or transport exists yet.
+The first Rust crate implements the Windows capture diagnostic. Native bindings use
+the owner-approved `windows` dependency and its companion `windows-future` crate.
 On 2026-12-11 the owner approved Windows x64 with a Rust sender and a desktop
 diagnostic receiver before mobile development. ARCHITECTURE.md records this scope;
-its technology/implementation architecture remains proposed. Keep engine logic independent of the GUI,
+ADR-001 records the accepted capture design. Keep engine logic independent of the GUI,
 Android, external services, and unnecessary platform/protocol coupling. Consider
 capture, frame processing, encoder/decoder, transport/protocol, sessions, security,
 UI, platform integration, configuration and diagnostics as responsibilities; do not
 automatically create a crate for each domain. Prefer the simplest testable modular
 design; no speculative microservices, generic layers or premature optimization.
 
-Current tracked layout: root discovery AGENTS.md, README.md, .gitignore; docs/AGENTS.md
+Current tracked layout: Cargo.toml and Cargo.lock, src/ for the capture diagnostic,
+root discovery AGENTS.md, README.md, .gitignore and docs/AGENTS.md
 (rules), ARCHITECTURE.md (proposals/contracts), ROADMAP.md (phases), TASKS.md (backlog),
 STATUS.md (audit and limitations), WORKTREES.md (ownership/lifecycle), TESTING.md
 (validation). Create PROTOCOL.md, SECURITY.md, decisions/ ADRs and agent-reports/ only

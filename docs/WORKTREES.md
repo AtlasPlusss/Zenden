@@ -39,5 +39,47 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Cleanup: ancestry and clean-state checks passed, agent finished, git worktree remove
   and git branch -d succeeded; no forced removal or unknown work deletion.
 
-No feature/mobile agents or secondary worktrees are active. Critical technologies and
-TASK-003 implementation stay gated by TASK-002 evaluation; no speculative branches exist.
+## Desktop evaluation — TASK-002
+
+- Master Agent used the primary worktree on `docs/task-002-desktop-evaluation`,
+  based on `develop` at `537ee9a`. Scope covered architecture, status, task records
+  and the proposed capture decision. No dependencies or application files changed.
+- Review and validation covered sources, SDK and runtime prerequisites, document
+  links and whitespace. The evaluation is integrated locally into `develop`.
+
+## Capture diagnostic — TASK-003
+
+- Master Agent used the primary worktree on `feature/task-003-capture-diagnostic`,
+  based on `develop` at `2845c55`. The task owned the Cargo manifest and lockfile,
+  the diagnostic source and the relevant project documentation.
+- Automated validation passed. The diagnostic is integrated locally into `develop`.
+  The owner confirmed it works. Detailed interactive scenarios remain unreported.
+
+## Synthetic loopback — TASK-004
+
+- Master Agent used the primary worktree on `feature/task-004-synthetic-loopback`,
+  based on `develop` at `7829a04`. The task owned the standalone loopback binary,
+  protocol documentation and related project records.
+- Tests, strict Clippy and release run passed. Integrated into local `develop`.
+
+## Native codec experiment — TASK-005
+
+- Master Agent used the primary worktree on `feature/task-005-native-codec-diagnostic`,
+  based on `develop` at `2c6fd60`. Scope included the standalone diagnostic,
+  Media Foundation feature flags and relevant project records.
+- Release round trip and automated checks passed. Integrated into local `develop`.
+
+## Local preview — TASK-006
+
+- Master Agent used the primary worktree on `feature/task-006-local-capture-preview`,
+  based on `develop` at `f8ccf38`. Scope covered capture readback, desktop painting
+  and companion validation documentation. The change is integrated into local `develop`.
+
+## Decoded live preview — TASK-007
+
+- Master Agent worked on `feature/task-007-live-codec-preview` in the primary
+  worktree, based on `develop` at `f16f31e`. Scope covered the local codec worker,
+  shared native codec code and preview instrumentation.
+
+No specialized agents or task-owned secondary worktrees are active. An Orca-managed
+detached worktree was observed and left untouched.
