@@ -2,7 +2,7 @@ use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
-use crate::virtual_display::VirtualDisplay;
+use crate::virtual_display::{DisplayProcess, VirtualDisplay};
 use crate::{android_adb, android_usb};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, TryRecvError};
@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{
     GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
 };
-use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
+use windows::Win32::Foundation::{
+    E_FAIL, ERROR_CANCELLED, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, COLOR_WINDOW, DIB_RGB_COLORS,
     EndPaint, FillRect, GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SRCCOPY,
@@ -19,8 +21,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows::Win32::UI::Shell::{IInitializeWithWindow, ShellExecuteW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Shell::IInitializeWithWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HRESULT, HSTRING, Interface, PCWSTR, Result, w};
 use windows_future::{AsyncStatus, IAsyncOperation};
@@ -29,11 +31,16 @@ const START: usize = 101;
 const STOP: usize = 102;
 const STATUS: usize = 103;
 const SEND: usize = 104;
+const NAV_SCREENS: usize = 105;
+const NAV_SETTINGS: usize = 106;
+const REFRESH_SOURCES: usize = 107;
 const COMMAND: u32 = WM_APP + 1;
+const DISPLAY_CHANGED: u32 = WM_APP + 2;
 const TIMER: usize = 1;
 
 #[cfg(test)]
 mod capture_test;
+mod sources;
 mod usb_theme;
 
 thread_local! {
@@ -65,7 +72,13 @@ struct AndroidDisplay {
 struct UsbSetup {
     controls: [HWND; 4],
     heading: [HWND; 3],
-    extended: bool,
+    nav: [HWND; 2],
+    picker: [HWND; 3],
+    settings: bool,
+    sources: Option<Vec<sources::Source>>,
+    baseline: Option<Vec<[u16; 32]>>,
+    display: Option<DisplayProcess>,
+    display_since: Option<Instant>,
     pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
     forward: Option<android_adb::Forward>,
     discovery: Option<mpsc::Receiver<(String, bool, String)>>,
@@ -75,9 +88,10 @@ struct UsbSetup {
 }
 
 impl UsbSetup {
-    fn create(owner: HWND, extended: bool) -> Result<Self> {
+    fn create(owner: HWND) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None)? }.into();
-        let field = |class, text, styles: WINDOW_STYLE, x, y, width, height| {
+        let child = |class, text, styles, id: usize, bounds: (i32, i32, i32, i32)| {
+            let (x, y, width, height) = bounds;
             // All child controls belong to the active UI thread's window.
             unsafe {
                 CreateWindowExW(
@@ -90,11 +104,14 @@ impl UsbSetup {
                     width,
                     height,
                     Some(owner),
-                    None,
+                    (id != 0).then_some(HMENU(id as *mut _)),
                     Some(instance),
                     None,
                 )
             }
+        };
+        let field = |class, text, styles, x, y, width, height| {
+            child(class, text, styles, 0, (x, y, width, height))
         };
         let label = WINDOW_STYLE::default();
         let edit = WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
@@ -104,29 +121,76 @@ impl UsbSetup {
                     w!("STATIC"),
                     w!("Serie USB (opcional)"),
                     label,
-                    760,
-                    390,
-                    190,
+                    217,
+                    158,
+                    412,
                     23,
                 )?,
-                field(w!("EDIT"), w!(""), edit, 760, 416, 190, 28)?,
+                field(w!("EDIT"), w!(""), edit, 217, 189, 422, 32)?,
                 field(
                     w!("STATIC"),
                     w!("Número de pantalla"),
                     label,
-                    760,
-                    461,
-                    188,
+                    217,
+                    259,
+                    412,
                     23,
                 )?,
-                field(w!("EDIT"), w!("1"), edit, 760, 487, 62, 28)?,
+                field(w!("EDIT"), w!("1"), edit, 217, 290, 62, 32)?,
             ],
             heading: [
-                field(w!("STATIC"), w!("Zenden"), label, 22, 24, 133, 40)?,
+                field(w!("STATIC"), w!("Zenden"), label, 53, 23, 95, 35)?,
                 field(w!("STATIC"), w!("Pantallas"), label, 188, 23, 452, 45)?,
-                field(w!("STATIC"), w!("Android"), label, 760, 108, 190, 30)?,
+                field(w!("STATIC"), w!("Android"), label, 760, 108, 174, 30)?,
             ],
-            extended,
+            nav: [
+                child(
+                    w!("BUTTON"),
+                    w!("Pantallas"),
+                    WS_TABSTOP,
+                    NAV_SCREENS,
+                    (12, 84, 137, 42),
+                )?,
+                child(
+                    w!("BUTTON"),
+                    w!("Ajustes"),
+                    WS_TABSTOP,
+                    NAV_SETTINGS,
+                    (12, 133, 137, 42),
+                )?,
+            ],
+            picker: [
+                field(
+                    w!("STATIC"),
+                    w!("Elige qué mostrar en Android"),
+                    label,
+                    217,
+                    113,
+                    430,
+                    31,
+                )?,
+                field(
+                    w!("LISTBOX"),
+                    w!(""),
+                    WS_TABSTOP | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOINTEGRALHEIGHT as u32),
+                    217,
+                    158,
+                    462,
+                    304,
+                )?,
+                child(
+                    w!("BUTTON"),
+                    w!("Actualizar lista"),
+                    WS_TABSTOP,
+                    REFRESH_SOURCES,
+                    (217, 478, 168, 39),
+                )?,
+            ],
+            settings: false,
+            sources: None,
+            baseline: None,
+            display: None,
+            display_since: None,
             pending: None,
             forward: None,
             discovery: None,
@@ -143,8 +207,10 @@ impl UsbSetup {
                 Ok((serial, ready, status)) => {
                     self.discovery = None;
                     if serial == current {
-                        self.ready_for = ready.then_some(serial);
-                        if self.discovery_status != status {
+                        let ready_for = ready.then_some(serial);
+                        let changed = self.ready_for != ready_for;
+                        self.ready_for = ready_for;
+                        if changed || self.discovery_status != status {
                             self.discovery_status.clone_from(&status);
                             return Ok(Some(status));
                         }
@@ -214,30 +280,51 @@ impl Window {
             });
             return Ok(());
         }
-        if let Some(setup) = self.usb_setup.as_mut()
-            && setup.forward.is_none()
-        {
-            if setup.pending.is_some() || self.retiring.is_some() {
+        if let Some(setup) = self.usb_setup.as_mut() {
+            if command == NAV_SCREENS || command == NAV_SETTINGS {
+                if setup.sources.is_none() && setup.pending.is_none() && setup.forward.is_none() {
+                    setup.settings = command == NAV_SETTINGS;
+                    unsafe {
+                        SetWindowTextW(
+                            setup.heading[1],
+                            if setup.settings {
+                                w!("Ajustes")
+                            } else {
+                                w!("Pantallas")
+                            },
+                        )?;
+                    }
+                    self.update_controls();
+                }
                 return Ok(());
             }
-            if command == SEND && !setup.extended {
-                let path = HSTRING::from(std::env::current_exe()?.as_os_str());
-                // Launch only our own executable and let Windows handle elevation.
-                let launched = unsafe {
-                    ShellExecuteW(
-                        Some(self.hwnd),
-                        w!("runas"),
-                        &path,
-                        w!("--android-extend"),
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    )
-                };
-                if launched.0 as isize > 32 {
-                    unsafe { DestroyWindow(self.hwnd)? };
-                } else {
-                    self.status("Para extender el escritorio, acepta la solicitud de Windows.");
+            if command == REFRESH_SOURCES {
+                if setup.sources.is_some() {
+                    self.refresh_sources()?;
                 }
+                return Ok(());
+            }
+            if command == START
+                && let Some(sources) = setup.sources.as_ref()
+            {
+                let item = sources::selected(
+                    self.hwnd,
+                    setup.picker[1],
+                    sources,
+                    setup.baseline.as_deref(),
+                )?;
+                if let Some(item) = item {
+                    setup.sources = None;
+                    return self.begin_capture(item, true);
+                }
+                self.status("Selecciona un origen disponible.");
+                return Ok(());
+            }
+            if setup.pending.is_some()
+                || setup.forward.is_some()
+                || self.retiring.is_some()
+                || setup.settings
+            {
                 return Ok(());
             }
             let serial = window_text(setup.controls[1]);
@@ -246,7 +333,11 @@ impl Window {
                 "2" => 2,
                 _ => return Err(Error::new(E_FAIL, "Selecciona la pantalla 1 o 2.")),
             };
-            let extended = setup.extended;
+            setup.baseline = if command == SEND {
+                Some(sources::monitor_names()?)
+            } else {
+                None
+            };
             let (sender, pending) = mpsc::channel();
             std::thread::Builder::new()
                 .name("zenden-usb-setup".into())
@@ -258,9 +349,6 @@ impl Window {
                                 E_FAIL,
                                 "Abre Zenden y deja activo el receptor USB en Android.",
                             ));
-                        }
-                        if extended {
-                            crate::virtual_display::stage_embedded_package()?;
                         }
                         let forward = android_adb::Forward::open(phone)?;
                         let target =
@@ -274,6 +362,62 @@ impl Window {
             return Ok(());
         }
         self.start_selection(command == SEND)
+    }
+
+    fn refresh_sources(&mut self) -> Result<()> {
+        let setup = self.usb_setup.as_mut().expect("USB workspace");
+        let items = sources::refresh(self.hwnd, setup.picker[1], setup.baseline.as_deref())?;
+        let status = if setup.baseline.is_some() {
+            if items.is_empty() {
+                "No hay una pantalla extendida activa. Usa Win + P → Extender y actualiza la lista."
+            } else {
+                "Selecciona la pantalla añadida y comienza a transmitir."
+            }
+        } else {
+            "Selecciona una pantalla o ventana de la lista."
+        };
+        setup.sources = Some(items);
+        self.controls(status);
+        Ok(())
+    }
+
+    fn begin_capture(&mut self, item: GraphicsCaptureItem, send: bool) -> Result<()> {
+        if !GraphicsCaptureSession::IsSupported()? {
+            return Err(Error::new(
+                E_FAIL,
+                "Windows no admite la captura en esta sesión.",
+            ));
+        }
+        let profile = if self
+            .android
+            .as_ref()
+            .is_some_and(|android| android.target.hd)
+        {
+            android_usb::HD_CAPTURE
+        } else {
+            crate::preview::DEFAULT_PROFILE
+        };
+        let capture = Capture::start_with_profile(item, profile)?;
+        let codec = if let Some(android) = self.android.as_ref() {
+            Worker::start_android(android.target)?
+        } else if send {
+            Worker::start_child()?
+        } else {
+            Worker::start()?
+        };
+        self.state = State::Active {
+            capture,
+            codec,
+            send,
+        };
+        self.controls(if self.android.is_some() {
+            "Conectando con Android por USB..."
+        } else if send {
+            "Sending capture to the private receiver window."
+        } else {
+            "Capturing. Waiting for the first decoded frame..."
+        });
+        Ok(())
     }
 
     fn start_selection(&mut self, send: bool) -> Result<()> {
@@ -330,9 +474,29 @@ impl Window {
                         target,
                         device: None,
                         pending_since: None,
-                        extended: setup.extended,
+                        extended: false,
                     });
-                    self.start_selection(true)?;
+                    if setup.baseline.is_some() {
+                        self.status("Preparando la pantalla extendida…");
+                        let display = match DisplayProcess::launch(self.hwnd, target.slot) {
+                            Err(error)
+                                if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) =>
+                            {
+                                self.stop("Solicitud de administrador cancelada.");
+                                return Ok(());
+                            }
+                            result => result?,
+                        };
+                        let setup = self.usb_setup.as_mut().expect("USB workspace");
+                        setup.display = Some(display);
+                        setup.display_since = Some(Instant::now());
+                        self.update_controls();
+                    } else {
+                        self.refresh_sources()?;
+                        if let Some(setup) = self.usb_setup.as_ref() {
+                            let _ = unsafe { SetFocus(Some(setup.picker[1])) };
+                        }
+                    }
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
@@ -347,6 +511,22 @@ impl Window {
             && let Some(status) = setup.scan()?
         {
             self.controls(&status);
+        }
+        if let Some(setup) = self.usb_setup.as_mut()
+            && let Some(display) = setup.display.as_ref()
+        {
+            let ready = display.ready()?;
+            if let Some(since) = setup.display_since {
+                if ready {
+                    setup.display_since = None;
+                    self.refresh_sources()?;
+                } else if since.elapsed() >= Duration::from_secs(30) {
+                    return Err(Error::new(
+                        E_FAIL,
+                        "Windows no activó la pantalla extendida.",
+                    ));
+                }
+            }
         }
         if let Some(android) = self.android.as_mut()
             && let Some(since) = android.pending_since
@@ -385,36 +565,7 @@ impl Window {
                         }
                         Err(error) => return Err(error),
                     };
-                    self.status("Starting capture...");
-                    let send = *send;
-                    let profile = if self
-                        .android
-                        .as_ref()
-                        .is_some_and(|android| android.target.hd)
-                    {
-                        android_usb::HD_CAPTURE
-                    } else {
-                        crate::preview::DEFAULT_PROFILE
-                    };
-                    let capture = Capture::start_with_profile(item, profile)?;
-                    self.state = State::Active {
-                        capture,
-                        codec: if let Some(android) = self.android.as_ref() {
-                            Worker::start_android(android.target)?
-                        } else if send {
-                            Worker::start_child()?
-                        } else {
-                            Worker::start()?
-                        },
-                        send,
-                    };
-                    self.controls(if self.android.is_some() {
-                        "Conectando con Android por USB..."
-                    } else if send {
-                        "Sending capture to the private receiver window."
-                    } else {
-                        "Capturing. Waiting for the first decoded frame..."
-                    });
+                    self.begin_capture(item, *send)?;
                 }
             },
             State::Active {
@@ -504,7 +655,9 @@ impl Window {
         if let Some(worker) = release(std::mem::replace(&mut self.state, State::Idle)) {
             self.retiring = Some(worker);
         }
-        if let Some(android) = self.android.as_mut() {
+        if self.usb_setup.is_none()
+            && let Some(android) = self.android.as_mut()
+        {
             android.device = None;
             android.pending_since = None;
             // The button belongs to this UI thread.
@@ -513,10 +666,11 @@ impl Window {
         if let Some(setup) = self.usb_setup.as_mut() {
             setup.pending = None;
             setup.forward = None;
+            setup.sources = None;
+            setup.baseline = None;
+            setup.display_since = None;
+            setup.display = None;
             self.android = None;
-            unsafe {
-                let _ = SetWindowTextW(self.send, w!("Extender escritorio"));
-            }
         }
         self.controls(status);
     }
@@ -558,14 +712,17 @@ impl Window {
         if let Some(setup) = self.usb_setup.as_ref() {
             let connecting = setup.pending.is_some();
             let connected = setup.forward.is_some();
-            let show_send = if setup.extended {
-                connected
-            } else {
-                !connected
-            };
+            let choosing = setup.sources.is_some();
+            let offer_actions = !connected && !connecting && !setup.settings;
             let ready = setup.ready_for.as_deref() == Some(window_text(setup.controls[1]).trim());
             let streaming = matches!(self.state, State::Active { .. });
-            usb_theme::set_link(self.hwnd, ready || connected, streaming);
+            usb_theme::set_state(
+                self.hwnd,
+                ready || connected,
+                streaming,
+                setup.settings,
+                choosing,
+            );
             let quality = match self.android.as_ref() {
                 Some(android) if android.target.hd => "Calidad USB · 720p",
                 Some(_) => "Calidad USB · 448 × 256",
@@ -574,16 +731,52 @@ impl Window {
             self.set_metrics(quality);
             unsafe {
                 for control in setup.controls {
-                    let _ = ShowWindow(control, if connected { SW_HIDE } else { SW_SHOW });
-                    let _ = EnableWindow(control, !connecting);
+                    let _ = ShowWindow(control, if setup.settings { SW_SHOW } else { SW_HIDE });
                 }
-                let _ = ShowWindow(self.send, if show_send { SW_SHOW } else { SW_HIDE });
-                let _ = ShowWindow(self.start, if connected { SW_HIDE } else { SW_SHOW });
+                for control in setup.picker {
+                    let _ = ShowWindow(control, if choosing { SW_SHOW } else { SW_HIDE });
+                }
+                for control in setup.nav {
+                    let _ = EnableWindow(control, !connecting && !connected);
+                    let _ = InvalidateRect(Some(control), None, false);
+                }
+                let _ = ShowWindow(self.send, if offer_actions { SW_SHOW } else { SW_HIDE });
+                let _ = ShowWindow(
+                    self.start,
+                    if offer_actions || choosing {
+                        SW_SHOW
+                    } else {
+                        SW_HIDE
+                    },
+                );
+                let _ = SetWindowTextW(
+                    self.start,
+                    if choosing {
+                        w!("Transmitir selección")
+                    } else {
+                        w!("Compartir pantalla")
+                    },
+                );
                 let _ = EnableWindow(
                     self.start,
-                    !connected && !connecting && ready && self.retiring.is_none(),
+                    if choosing {
+                        setup
+                            .sources
+                            .as_ref()
+                            .is_some_and(|sources| !sources.is_empty())
+                    } else {
+                        offer_actions && ready && self.retiring.is_none()
+                    },
                 );
-                let _ = EnableWindow(self.send, idle && !connecting && !adding_display);
+                let _ = EnableWindow(self.send, offer_actions && ready && self.retiring.is_none());
+                let _ = SetWindowTextW(
+                    self.stop,
+                    if streaming {
+                        w!("Detener")
+                    } else {
+                        w!("Cancelar")
+                    },
+                );
                 let _ = ShowWindow(
                     self.stop,
                     if connected || connecting {
@@ -635,7 +828,7 @@ fn release(state: State) -> Option<JoinHandle<()>> {
 
 pub(crate) enum Mode {
     Capture,
-    AndroidSetup { extended: bool },
+    AndroidSetup,
     AndroidUsb(android_usb::Target),
     SyntheticReceiver(u16),
     PrivateReceiver,
@@ -644,11 +837,11 @@ pub(crate) enum Mode {
 pub(crate) fn run(mode: Mode) -> Result<()> {
     let _apartment = Apartment::initialize()?;
     let receiver = match mode {
-        Mode::Capture | Mode::AndroidUsb(_) | Mode::AndroidSetup { .. } => None,
+        Mode::Capture | Mode::AndroidUsb(_) | Mode::AndroidSetup => None,
         Mode::SyntheticReceiver(port) => Some(Receiver::start(port).map_err(Error::from)?),
         Mode::PrivateReceiver => Some(Receiver::from_pipe().map_err(Error::from)?),
     };
-    let mut window = create_window(matches!(mode, Mode::AndroidSetup { .. }))?;
+    let mut window = create_window(matches!(mode, Mode::AndroidSetup))?;
     if let Some(receiver) = &receiver {
         // Receiver mode has no capture controls and uses the same paint surface.
         unsafe {
@@ -680,41 +873,24 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             SetWindowTextW(window.send, w!("Add Android display"))?;
         }
         window.controls("Start the USB receiver on Android, then add a display.");
-    } else if let Mode::AndroidSetup { extended } = mode {
-        let setup = UsbSetup::create(window.hwnd, extended)?;
+    } else if let Mode::AndroidSetup = mode {
+        let setup = UsbSetup::create(window.hwnd)?;
         usb_theme::install(
-            [
-                (window.start, if extended { 252 } else { 299 }),
-                (window.send, 252),
-                (window.stop, 346),
-            ],
-            &setup.heading,
-            &setup.controls,
+            [(window.start, 305), (window.send, 252), (window.stop, 358)],
+            &setup,
             window.status,
             window.metrics,
-            if extended { START } else { SEND },
         );
         usb_theme::style_caption(window.hwnd);
         window.usb_setup = Some(setup);
         unsafe {
             let _ = ShowWindow(window.preview, SW_HIDE);
             SetWindowTextW(window.hwnd, w!("Zenden · Android por USB"))?;
-            SetWindowTextW(
-                window.start,
-                if extended {
-                    w!("Añadir pantalla")
-                } else {
-                    w!("Compartir pantalla")
-                },
-            )?;
+            SetWindowTextW(window.start, w!("Compartir pantalla"))?;
             SetWindowTextW(window.stop, w!("Detener"))?;
             SetWindowTextW(window.send, w!("Extender escritorio"))?;
         }
-        window.controls(if extended {
-            "Buscando el teléfono. El modo extendido usa el controlador de prueba."
-        } else {
-            "Buscando el teléfono. Abre Zenden en Android."
-        });
+        window.controls("Buscando el teléfono. Abre Zenden en Android.");
     } else {
         window.controls("Ready. Choose a window or display to begin.");
     }
@@ -740,6 +916,13 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             if message.hwnd == window.hwnd {
                 let result = match message.message {
                     COMMAND if receiver.is_none() => window.command(message.wParam.0),
+                    DISPLAY_CHANGED
+                        if window.usb_setup.as_ref().is_some_and(|setup| {
+                            setup.baseline.is_some() && setup.sources.is_some()
+                        }) =>
+                    {
+                        window.refresh_sources()
+                    }
                     WM_TIMER if message.wParam.0 == TIMER => {
                         if let Some(receiver) = &receiver {
                             let update = receiver.poll();
@@ -1032,9 +1215,21 @@ extern "system" fn window_proc(
     // Windows supplies a valid handle and arguments for this registered window proc.
     unsafe {
         match message {
-            WM_COMMAND if wparam.0 >> 16 == 0 && matches!(wparam.0, START | SEND | STOP) => {
+            WM_COMMAND
+                if wparam.0 >> 16 == 0
+                    && matches!(
+                        wparam.0,
+                        START | SEND | STOP | NAV_SCREENS | NAV_SETTINGS | REFRESH_SOURCES
+                    ) =>
+            {
                 // Queue the action so opening the picker cannot reenter application state.
                 let _ = PostMessageW(Some(hwnd), COMMAND, wparam, LPARAM(0));
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                // The system can send display notifications directly to the window proc.
+                // Defer list updates until the Rust UI state is available in the message loop.
+                let _ = PostMessageW(Some(hwnd), DISPLAY_CHANGED, WPARAM(0), LPARAM(0));
                 LRESULT(0)
             }
             WM_DESTROY => {

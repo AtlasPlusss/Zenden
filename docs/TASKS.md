@@ -126,8 +126,9 @@ emulator receiver is a parallel interoperability diagnostic.
 - Negotiate 720p automatically with the updated Android receiver and retain
   playback with earlier builds. Test the new encoder profile and verify text
   legibility and playback stability on a phone.
-- Apply the approved navy and cyan palette to the display map workspace.
-  Keep USB discovery, source selection, extension and stop available.
+- Combine the approved violet palette and typography with the central display
+  map and right-hand device actions. Keep the same window during USB
+  discovery, inline source selection, extension, cancellation and stop.
 
 ## Parallelism and ownership
 
