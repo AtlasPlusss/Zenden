@@ -27,6 +27,8 @@ receive a moved window, even when the PC has just one physical display.
    that Windows lists a real extension, arrange it, move a benign window onto it,
    then remove it. Compare the initial and final topology and verify the original
    monitor remains usable. Keep the driver evaluation separate from the Rust host.
+   Use the [IddCx lab](IDDCX-LAB.md) to compare independent display sources before
+   and after rather than using the number of visible targets alone.
 3. **Feed one virtual display to a desktop receiver.** Compare Windows Graphics
    Capture with direct IddCx frame delivery using the same content. Exercise the
    existing codec and receiver, check geometry and text, and measure latency and
