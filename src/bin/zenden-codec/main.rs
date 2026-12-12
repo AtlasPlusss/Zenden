@@ -1,4 +1,7 @@
 #[cfg(windows)]
+#[path = "../../codec.rs"]
+mod codec;
+#[cfg(windows)]
 mod media;
 
 #[cfg(windows)]

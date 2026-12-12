@@ -3,7 +3,11 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod codec;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod live;
 #[cfg(windows)]
 mod preview;
 

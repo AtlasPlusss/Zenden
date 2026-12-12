@@ -1,7 +1,7 @@
 # Zenden
 
 Rust desktop screen-streaming project. The Windows x64 capture diagnostic displays
-frame dimensions, sample rate and a local preview for a selected source.
+frame dimensions, sample rate and a local H.264 decoded preview for a selected source.
 
 Run `cargo run --locked` on Windows. Choose **Select and start**, then pick a window
 or display in the Windows selector. Use **Stop** to end the session. See the

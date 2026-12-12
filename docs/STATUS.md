@@ -81,6 +81,12 @@ The product codec and the live receiver integration remain open.
 TASK-006 adds a local preview of the selected capture source. It uses the existing
 Windows bindings and limits the readback cadence and preview dimensions. The
 release build, Clippy, all nine automated tests and preview control startup
-and shutdown passed. A live picker session remains to be verified.
+and shutdown passed. The owner then confirmed live capture.
+TASK-007 connects the captured image to the experimental H.264 encoder and
+decoder inside the process. A single-image worker test verifies that decoding
+produces output without waiting for another capture. Ten tests, strict Clippy,
+the release build, idle window startup/shutdown and the separate 720p and TCP
+diagnostics passed. Live paint timing and Stop behavior still need a
+user-selected source to verify on screen.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.

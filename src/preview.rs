@@ -9,7 +9,7 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::core::{Error, Interface, Result};
 
 pub(crate) const WIDTH: usize = 448;
-pub(crate) const HEIGHT: usize = 252;
+pub(crate) const HEIGHT: usize = 256;
 const INTERVAL: Duration = Duration::from_millis(125);
 
 pub(crate) struct Image {
@@ -23,7 +23,7 @@ pub(crate) struct Readback {
     device: ID3D11Device,
     staging: Option<ID3D11Texture2D>,
     size: SizeInt32,
-    pending: bool,
+    pending: Option<Instant>,
     next_copy: Instant,
 }
 
@@ -39,7 +39,7 @@ impl Readback {
             device,
             staging: None,
             size,
-            pending: false,
+            pending: None,
             next_copy: Instant::now(),
         })
     }
@@ -47,24 +47,24 @@ impl Readback {
     pub(crate) fn resize(&mut self, size: SizeInt32) {
         self.staging = None;
         self.size = size;
-        self.pending = false;
+        self.pending = None;
         self.next_copy = Instant::now();
     }
 
     pub(crate) fn offer(&mut self, frame: &Direct3D11CaptureFrame) -> Result<()> {
         let now = Instant::now();
-        if self.pending || now < self.next_copy {
+        if self.pending.is_some() || now < self.next_copy {
             return Ok(());
         }
         let access = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?;
         // The frame keeps the source surface alive through the copy submission.
         let texture = unsafe { access.GetInterface::<ID3D11Texture2D>()? };
-        self.submit(&texture)?;
+        self.submit(&texture, now)?;
         self.next_copy = now + INTERVAL;
         Ok(())
     }
 
-    fn submit(&mut self, texture: &ID3D11Texture2D) -> Result<()> {
+    fn submit(&mut self, texture: &ID3D11Texture2D, captured: Instant) -> Result<()> {
         let width = self.size.Width as u32;
         let height = self.size.Height as u32;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -114,14 +114,14 @@ impl Readback {
                 .CopySubresourceRegion(staging, 0, 0, 0, 0, texture, 0, Some(&region));
             self.context.Flush();
         }
-        self.pending = true;
+        self.pending = Some(captured);
         Ok(())
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Option<Image>> {
-        if !self.pending {
+    pub(crate) fn poll(&mut self) -> Result<Option<(Image, Instant)>> {
+        let Some(captured) = self.pending else {
             return Ok(None);
-        }
+        };
         let staging = self
             .staging
             .as_ref()
@@ -140,7 +140,7 @@ impl Readback {
             Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
             result => result?,
         }
-        self.pending = false;
+        self.pending = None;
         let width = self.size.Width as usize;
         let height = self.size.Height as usize;
         let stride = mapping.RowPitch as usize;
@@ -154,7 +154,7 @@ impl Readback {
         };
         // No borrowed bytes escape the copy above.
         unsafe { self.context.Unmap(staging, 0) };
-        image.map(Some)
+        image.map(|image| Some((image, captured)))
     }
 }
 
@@ -196,8 +196,8 @@ mod tests {
     #[test]
     fn portrait_preview_remains_bounded_and_keeps_its_aspect_ratio() {
         let image = downsample(&vec![0; 540 * 1080 * 4], 540, 1080, 540 * 4);
-        assert_eq!((image.width, image.height), (126, 252));
-        assert_eq!(image.pixels.len(), 126 * 252 * 4);
+        assert_eq!((image.width, image.height), (128, 256));
+        assert_eq!(image.pixels.len(), 128 * 256 * 4);
     }
 
     #[test]
@@ -249,10 +249,10 @@ mod tests {
         // The input array contains both rows and lives through texture creation.
         unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))? };
         let texture = texture.ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        reader.submit(&texture)?;
+        reader.submit(&texture, Instant::now())?;
         let deadline = Instant::now() + Duration::from_secs(2);
         let image = loop {
-            if let Some(image) = reader.poll()? {
+            if let Some((image, _)) = reader.poll()? {
                 break image;
             }
             if Instant::now() >= deadline {
@@ -262,7 +262,7 @@ mod tests {
         };
         assert_eq!(image.pixels, bytes);
         assert!(reader.poll()?.is_none());
-        reader.submit(&texture)?;
+        reader.submit(&texture, Instant::now())?;
         reader.resize(SizeInt32 {
             Width: 1,
             Height: 1,

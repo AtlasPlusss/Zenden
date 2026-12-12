@@ -58,12 +58,23 @@
 
 ## TASK-006 — Display the captured source locally
 
-- Priority: P1. Owner: Master Agent. Status: IN_REVIEW for interactive acceptance.
+- Priority: P1. Owner: Master Agent. Status: VALIDATED for basic live capture.
+  The owner confirmed real capture works. Detailed resize and closure checks were not reported.
   Branch `feature/task-006-local-capture-preview`, primary worktree.
 - Reuse the system picker and display bounded BGRA previews in the desktop app.
   Exercise aspect ratio, staging copy and stale-frame invalidation in tests.
 - The [interactive check](TESTING.md#interactive-capture-check) covers live picker,
   content changes, resize, Stop and source closure.
+
+## TASK-007 — Preview decoded live frames
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW for live acceptance.
+  Branch `feature/task-007-live-codec-preview`, primary worktree.
+- After explicit source selection, pass the reduced captured pixels through the
+  local H.264 encoder and decoder. Draw decoded pixels and report capture callback
+  to paint timing and queue replacements. Validate a single frame and Stop first.
+- Confirm the live behavior with a benign test window. See the
+  [interactive check](TESTING.md#interactive-capture-check).
 
 ## Parallelism and ownership
 

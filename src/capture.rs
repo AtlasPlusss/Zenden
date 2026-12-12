@@ -72,7 +72,7 @@ pub(crate) enum CaptureUpdate {
     Active {
         sample: Option<FrameSample>,
         replacements: u64,
-        preview: Option<Image>,
+        preview: Option<(Image, Instant)>,
         clear_preview: bool,
     },
 }
