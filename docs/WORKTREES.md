@@ -114,5 +114,14 @@ tracked files. The only secondary worktree was created for QA and safely removed
   The experiment goes through a PR to `develop`. Runtime validation requires an
   isolated Windows target.
 
+## IddCx lab package — TASK-011
+
+- Master Agent used the primary worktree on `spike/task-011-stage-display-lab`,
+  based on published `develop` at `4d7eddb` after PR #7.
+- Scope covers the one-monitor patch, signed test package helper and guest
+  validation procedure. The patched x64 sample built and its signed files were
+  staged outside the repository. Driver installation and topology measurements
+  remain pending in the guest.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

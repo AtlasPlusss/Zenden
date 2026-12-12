@@ -1,0 +1,6 @@
+diff --git a/video/IndirectDisplay/IddSampleDriver/Driver.cpp b/video/IndirectDisplay/IddSampleDriver/Driver.cpp
+--- a/video/IndirectDisplay/IddSampleDriver/Driver.cpp
++++ b/video/IndirectDisplay/IddSampleDriver/Driver.cpp
+@@ -27 +27 @@
+-static constexpr DWORD IDD_SAMPLE_MONITOR_COUNT = 3; // If monitor count > ARRAYSIZE(s_SampleMonitors), we create edid-less monitors
++static constexpr DWORD IDD_SAMPLE_MONITOR_COUNT = 1; // Expose one display for the Zenden lab.

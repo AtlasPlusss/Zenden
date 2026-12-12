@@ -1,9 +1,8 @@
 # Single-display IddCx lab
 
-TASK-011 evaluates Microsoft's single-monitor indirect display sample in isolation.
-The Rust host, Android receiver and production driver design stay independent of
-this experiment. The sample enumerates a single monitor and exercises display
-callbacks. It discards frames and serves to validate Windows topology first.
+TASK-011 evaluates Microsoft's indirect display sample in isolation. The pinned
+upstream sample announces three monitors. The lab patch reduces that count to one
+so the experiment targets a single additional display. The sample discards frames.
 [Microsoft sample overview](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/indirect-display-driver-sample/)
 
 ## Verify the Windows topology
@@ -56,14 +55,16 @@ The comparison requires one new source and target with separate desktop bounds,
 preserves the original routes while extended, and checks their exact bounds after
 removal. It passed with the native single-display snapshot plus a simulated
 extension and rejected simulated cloning, overlapping bounds and failed removal.
-Move an actual window onto the new display and verify the receiver still shows
-it. Snapshot validation does not establish capture or rendering by itself.
+Move an actual window onto the new display and verify the receiver shows it.
 
 ## Reproduce the x64 Release build
 
 - Checked out Microsoft's `video/IndirectDisplay` sample at revision
   `bc620750290b6bd463a8168ade5e54255ab9cac7` in a temporary directory. Its WIL
   submodule was checked out at `3c00e7f1d8cf9930bbb8e5be3ef0df65c84e8928`.
+- In a dedicated checkout at that revision, apply the lab patch before building.
+  The patch changes the count in both the adapter capability and monitor arrival
+  loop through the sample's shared constant.
 - Restore the SDK base, SDK x64 and WDK x64 NuGet packages pinned to
   `10.0.28000.3231` under the sample checkout's `packages` directory. Use the
   matching WDK Visual Studio integration, x64 C++ tools and Spectre libraries.
@@ -79,6 +80,9 @@ it. Snapshot validation does not establish capture or rendering by itself.
   MSVC `14.51.36231` toolset.
 
 ```powershell
+$patch = (Resolve-Path windows/tools/iddcx-one-monitor.patch).Path
+git -C $sample apply --check --unidiff-zero $patch
+git -C $sample apply --unidiff-zero $patch
 powershell -NoProfile -File windows/tools/Build-IddCxSample.ps1 -SampleRoot $sample
 # With the temporary toolset and library directories instead of installed components:
 powershell -NoProfile -File windows/tools/Build-IddCxSample.ps1 -SampleRoot $sample -TargetsOverlay $overlay -DesktopSpectreLibraries $desktopSpectre -OneCoreSpectreLibraries $oneCoreSpectre
@@ -88,8 +92,51 @@ The clean build passed with the temporary overlay and generated
 `IddSampleDriver.dll`, `IddSampleDriver.inf` and `iddsampledriver.cat` under
 `video/IndirectDisplay/IddSampleDriver/x64/Release/IddSampleDriver/`.
 Inf2Cat reported zero errors and warnings. MSBuild warned that temporary output
-paths can affect incremental builds. The artifacts are unsigned. The lab still
-requires an approved isolated Windows target for signing, deployment and actual
-topology validation.
+paths can affect incremental builds. The next section produces a signed package
+from these build outputs for the isolated Windows target.
 [Pinned sample](https://github.com/microsoft/Windows-driver-samples/tree/bc620750290b6bd463a8168ade5e54255ab9cac7/video/IndirectDisplay)
 · [WDK NuGet installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install-the-wdk-using-nuget)
+
+## Prepare a signed test package
+
+Run the package helper on the build machine after the x64 Release build. Choose a
+new output directory outside the repository.
+
+```powershell
+powershell -NoProfile -File windows/tools/New-IddCxLabPackage.ps1 -SampleRoot $sample -WdkPackages "$sample/packages" -OutputDirectory $package
+```
+
+The helper creates a 30-day code-signing certificate in the current user's
+personal store, signs the DLL, regenerates the catalog and signs that catalog.
+It exports the public certificate with the signed package, prints SHA-256 hashes
+and removes the temporary certificate and key from the signing store. The output
+directory contains the four files to transfer to the isolated target. Verify their
+hashes after transfer. [Microsoft test-signing guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/test-signing)
+
+## Exercise the package in the Windows guest
+
+1. Take a VM checkpoint before preparing the guest. From an elevated prompt
+   **inside the guest**, import the public certificate in the local computer's
+   Trusted Root Certification Authorities and Trusted Publishers stores and
+   configure test signing. Restart the guest. Then run the topology probe for
+   the baseline from the interactive desktop.
+   [Microsoft deployment and guest preparation](https://learn.microsoft.com/en-us/windows-hardware/drivers/develop/test-a-driver-package-manual-deployment)
+2. Stage the signed INF using `pnputil /add-driver IddSampleDriver.inf` from the
+   package directory. Save the published `oem*.inf` name printed by PnPUtil.
+   Use the guest's WDK DevGen to create one temporary device:
+   `devgen /add /bus SWD /instanceid ZendenIddCxLab /hardwareid "Root\IddSampleDriver"`.
+   Record the instance ID printed by DevGen. Confirm that it is started and
+   bound to the staged INF using `pnputil /enum-devices /instanceid <id> /drivers`.
+   [DevGen syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/devgen-command-syntax)
+   · [PnPUtil syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)
+3. Select **Extend** in Windows, save the extended topology, then move a benign
+   window to the additional display. Use Zenden's [private receiver check](TESTING.md#private-live-receiver)
+   and explicitly pick the added display. Verify that the moved window is visible
+   in the receiver, then press **Stop** and check that reception ends.
+4. Remove the exact device with `devgen /remove <id>`, then run
+   `pnputil /delete-driver <published-inf>`. Save the restored topology and
+   compare all three reports. Restore the guest checkpoint to undo the remaining
+   test-signing and certificate configuration.
+
+Receiver stop and test device removal are separate actions in this lab. Product
+acceptance requires Stop to remove the session's display as well.
