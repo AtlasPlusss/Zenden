@@ -68,28 +68,10 @@ pub(crate) struct Codec {
 impl Codec {
     pub(crate) fn new(settings: Settings) -> Result<Self> {
         let runtime = Runtime::start()?;
-        let encoder = Transform::new(&CLSID_MSH264EncoderMFT, None)?;
-        let size = packed(settings.width as u32, settings.height as u32);
-        let decoder = Transform::new(&CLSID_MSH264DecoderMFT, Some(size))?;
-        let h264 = media_type(&MFVideoFormat_H264, settings)?;
-        let nv12 = media_type(&MFVideoFormat_NV12, settings)?;
-        // The native transforms each have one input and output with stream ID zero.
-        unsafe {
-            if settings.low_latency {
-                encoder.set_low_latency(false)?;
-                decoder.set_low_latency(true)?;
-            }
-            h264.SetUINT32(&MF_MT_AVG_BITRATE, settings.bitrate)?;
-            h264.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
-            encoder.inner.SetOutputType(0, &h264, 0)?;
-            encoder.inner.SetInputType(0, &nv12, 0)?;
-            decoder
-                .inner
-                .SetInputType(0, &encoder.inner.GetOutputCurrentType(0)?, 0)?;
-        }
-        decoder.select_nv12(size)?;
-        encoder.begin()?;
-        decoder.begin()?;
+        let encoder = Transform::encoder(settings)?;
+        // The encoder's negotiated type carries the stream's format attributes.
+        let negotiated = unsafe { encoder.inner.GetOutputCurrentType(0)? };
+        let decoder = Transform::decoder(settings, &negotiated)?;
         Ok(Self {
             encoder,
             decoder,
@@ -161,6 +143,87 @@ impl Codec {
     }
 }
 
+// The same source is compiled into the desktop and each standalone diagnostic.
+#[allow(dead_code)]
+pub(crate) struct StreamEncoder {
+    transform: Transform,
+    settings: Settings,
+    _runtime: Runtime,
+}
+
+#[allow(dead_code)]
+impl StreamEncoder {
+    pub(crate) fn new(settings: Settings) -> Result<Self> {
+        let runtime = Runtime::start()?;
+        Ok(Self {
+            transform: Transform::encoder(settings)?,
+            settings,
+            _runtime: runtime,
+        })
+    }
+
+    pub(crate) fn push(&mut self, nv12: &[u8], timestamp: i64, maximum: usize) -> Result<Vec<u8>> {
+        if nv12.len() != self.settings.pixels() * 3 / 2 {
+            return Err(failure("Unexpected NV12 input size"));
+        }
+        self.transform
+            .input(&sample_with_bytes(nv12, timestamp, self.settings.ticks())?)?;
+        let sample = self
+            .transform
+            .output()?
+            .ok_or_else(|| failure("Encoder delayed a low-latency frame"))?;
+        // This diagnostic requires exactly one complete access unit per input frame.
+        if unsafe { sample.GetSampleTime()? } != timestamp || self.transform.output()?.is_some() {
+            return Err(failure("Encoder output did not match the submitted frame"));
+        }
+        let len = unsafe { sample.GetTotalLength()? } as usize;
+        if len == 0 || len > maximum {
+            return Err(failure(
+                "Encoded frame length is outside the diagnostic limit",
+            ));
+        }
+        let mut bytes = vec![0; len];
+        copy_decoded(&sample, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) struct StreamDecoder {
+    transform: Transform,
+    pixels: Vec<u8>,
+    settings: Settings,
+    _runtime: Runtime,
+}
+
+#[allow(dead_code)]
+impl StreamDecoder {
+    pub(crate) fn new(settings: Settings) -> Result<Self> {
+        let runtime = Runtime::start()?;
+        let input = media_type(&MFVideoFormat_H264, settings)?;
+        Ok(Self {
+            transform: Transform::decoder(settings, &input)?,
+            pixels: vec![0; settings.pixels() * 3 / 2],
+            settings,
+            _runtime: runtime,
+        })
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8], timestamp: i64) -> Result<&[u8]> {
+        self.transform
+            .input(&sample_with_bytes(bytes, timestamp, self.settings.ticks())?)?;
+        let sample = self
+            .transform
+            .output()?
+            .ok_or_else(|| failure("Decoder delayed a low-latency frame"))?;
+        if unsafe { sample.GetSampleTime()? } != timestamp || self.transform.output()?.is_some() {
+            return Err(failure("Decoder output did not match the submitted frame"));
+        }
+        copy_decoded(&sample, &mut self.pixels)?;
+        Ok(&self.pixels)
+    }
+}
+
 struct Transform {
     inner: IMFTransform,
     elapsed: Duration,
@@ -168,6 +231,36 @@ struct Transform {
 }
 
 impl Transform {
+    fn encoder(settings: Settings) -> Result<Self> {
+        let encoder = Self::new(&CLSID_MSH264EncoderMFT, None)?;
+        let h264 = media_type(&MFVideoFormat_H264, settings)?;
+        let nv12 = media_type(&MFVideoFormat_NV12, settings)?;
+        if settings.low_latency {
+            encoder.set_low_latency(false)?;
+        }
+        // The built-in encoder uses stream zero and requires an output type first.
+        unsafe {
+            h264.SetUINT32(&MF_MT_AVG_BITRATE, settings.bitrate)?;
+            h264.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
+            encoder.inner.SetOutputType(0, &h264, 0)?;
+            encoder.inner.SetInputType(0, &nv12, 0)?;
+        }
+        encoder.begin()?;
+        Ok(encoder)
+    }
+
+    fn decoder(settings: Settings, input: &IMFMediaType) -> Result<Self> {
+        let size = packed(settings.width as u32, settings.height as u32);
+        let decoder = Self::new(&CLSID_MSH264DecoderMFT, Some(size))?;
+        if settings.low_latency {
+            decoder.set_low_latency(true)?;
+        }
+        // The decoder requires its input type before negotiating output on stream zero.
+        unsafe { decoder.inner.SetInputType(0, input, 0)? };
+        decoder.select_nv12(size)?;
+        decoder.begin()?;
+        Ok(decoder)
+    }
     fn set_low_latency(&self, decoder: bool) -> Result<()> {
         // The Microsoft H.264 decoder takes a UI4. The encoder takes VARIANT_BOOL.
         // Both variants hold scalar values and do not own COM or string allocations.
@@ -421,4 +514,24 @@ pub(crate) fn convert_bgra<const WIDTH: usize, const HEIGHT: usize>(bgra: &[u8],
             uv.copy_from_slice(&chroma(sum.map(|value| (value + 2) / 4)));
         }
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn convert_nv12<const WIDTH: usize, const HEIGHT: usize>(nv12: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = nv12.split_at(WIDTH * HEIGHT);
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let uv = (index / WIDTH / 2) * WIDTH + ((index % WIDTH) & !1);
+        let u = i32::from(chroma[uv]) - 128;
+        let v = i32::from(chroma[uv + 1]) - 128;
+        let y = 298 * (i32::from(luma[index]) - 16).max(0);
+        let component = |sum: i32| ((sum + 128) >> 8).clamp(0, 255) as u8;
+        pixel.copy_from_slice(&[
+            component(y + 541 * u),
+            component(y - 55 * u - 136 * v),
+            component(y + 459 * v),
+            255,
+        ]);
+    }
+    pixels
 }

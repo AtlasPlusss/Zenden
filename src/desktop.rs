@@ -1,6 +1,7 @@
 use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
+use crate::receiver::Receiver;
 use std::cell::{Cell, RefCell};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -23,6 +24,7 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 
 const START: usize = 101;
 const STOP: usize = 102;
+const STATUS: usize = 103;
 const COMMAND: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 
@@ -218,10 +220,27 @@ fn release(state: State) -> Option<JoinHandle<()>> {
     }
 }
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(receiver_port: Option<u16>) -> Result<()> {
     let _apartment = Apartment::initialize()?;
+    let receiver = receiver_port
+        .map(Receiver::start)
+        .transpose()
+        .map_err(Error::from)?;
     let mut window = create_window()?;
-    window.controls("Ready. Choose a window or display to begin.");
+    if let Some(receiver) = &receiver {
+        // Receiver mode has no capture controls and uses the same paint surface.
+        unsafe {
+            let _ = ShowWindow(window.start, SW_HIDE);
+            let _ = ShowWindow(window.stop, SW_HIDE);
+            SetWindowTextW(window.hwnd, w!("Zenden Synthetic Receiver"))?;
+        }
+        window.status(&format!(
+            "Listening at 127.0.0.1:{} for synthetic H.264",
+            receiver.port
+        ));
+    } else {
+        window.controls("Ready. Choose a window or display to begin.");
+    }
     // The message buffer is initialized, and the HWND is owned by this thread.
     unsafe {
         if SetTimer(Some(window.hwnd), TIMER, 33, None) == 0 {
@@ -237,12 +256,30 @@ pub(crate) fn run() -> Result<()> {
             }
             if message.hwnd == window.hwnd {
                 let result = match message.message {
-                    COMMAND if message.wParam.0 == START => window.start_selection(),
-                    COMMAND if message.wParam.0 == STOP => {
+                    COMMAND if message.wParam.0 == START && receiver.is_none() => {
+                        window.start_selection()
+                    }
+                    COMMAND if message.wParam.0 == STOP && receiver.is_none() => {
                         window.stop("Capture stopped.");
                         Ok(())
                     }
-                    WM_TIMER if message.wParam.0 == TIMER => window.tick(),
+                    WM_TIMER if message.wParam.0 == TIMER => {
+                        if let Some(receiver) = &receiver {
+                            let update = receiver.poll();
+                            if let Some(status) = update.status {
+                                window.status(&status);
+                            }
+                            if update.clear || update.frame.is_some() {
+                                PREVIEW.with(|current| {
+                                    current.replace(update.frame.map(|image| (image, None)))
+                                });
+                                let _ = InvalidateRect(Some(window.preview), None, false);
+                            }
+                            Ok(())
+                        } else {
+                            window.tick()
+                        }
+                    }
                     _ => {
                         let _ = TranslateMessage(&message);
                         DispatchMessageW(&message);
@@ -363,7 +400,7 @@ fn create_window() -> Result<Window> {
             435,
             76,
             Some(hwnd),
-            None,
+            Some(HMENU(STATUS as *mut _)),
             Some(instance),
             None,
         )?;

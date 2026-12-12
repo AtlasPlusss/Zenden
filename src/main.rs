@@ -9,11 +9,33 @@ mod desktop;
 #[cfg(windows)]
 mod live;
 #[cfg(windows)]
+#[allow(dead_code)]
+mod peer;
+#[cfg(windows)]
 mod preview;
+#[cfg(windows)]
+mod receiver;
 
 #[cfg(windows)]
 fn main() {
-    if let Err(error) = desktop::run() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [] => desktop::run(None),
+        [mode, port] if mode == "--receive-synthetic" => port
+            .parse::<u16>()
+            .map_err(|_| {
+                windows::core::Error::new(
+                    windows::Win32::Foundation::E_INVALIDARG,
+                    "Expected a loopback port",
+                )
+            })
+            .and_then(|port| desktop::run(Some(port))),
+        _ => Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_INVALIDARG,
+            "Usage: zenden [--receive-synthetic <port>]",
+        )),
+    };
+    if let Err(error) = result {
         desktop::show_startup_error(error.code());
         std::process::exit(1);
     }

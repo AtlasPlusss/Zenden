@@ -13,6 +13,10 @@ BGRA8 frames over a TCP connection on this machine. See the [loopback format](do
 Run `cargo run --locked --release --bin zenden-codec` on Windows to verify and
 time a local H.264 round trip. See the [codec experiment](docs/TESTING.md#native-codec-experiment).
 
+To test the independent receiver, start `cargo run --locked -- --receive-synthetic 7800`
+and then run `cargo run --locked --bin zenden-peer -- send 7800` in another terminal.
+The second command sends a generated H.264 pattern to the receiver window.
+
 Start with [project instructions](docs/AGENTS.md), [current status](docs/STATUS.md),
 [proposed architecture](docs/ARCHITECTURE.md), and [tasks](docs/TASKS.md).
 

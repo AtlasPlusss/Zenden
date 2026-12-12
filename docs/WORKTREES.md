@@ -81,5 +81,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   worktree, based on `develop` at `f16f31e`. Scope covered the local codec worker,
   shared native codec code and preview instrumentation.
 
+## Independent receiver — TASK-008
+
+- Master Agent worked in the primary worktree on
+  `feature/task-008-independent-receiver`, based on published `develop` at
+  `7cc2c8f`. Scope covered the independent synthetic sender/receiver, shared codec
+  and GitHub workflow documentation. Publish the reviewed branch through a PR to
+  `develop` and use the updated remote baseline for dependent features.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

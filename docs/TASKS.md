@@ -76,6 +76,16 @@
 - Confirm the live behavior with a benign test window. See the
   [interactive check](TESTING.md#interactive-capture-check).
 
+## TASK-008 — Run a synthetic H.264 receiver in a separate process
+
+- Priority: P1. Owner: Master Agent. Status: VALIDATED. Branch
+  `feature/task-008-independent-receiver`, created from published `develop` at
+  `7cc2c8f` after the local foundations reached GitHub through PR #1.
+- The desktop preview receives only the synthetic loopback diagnostic. Separate
+  processes passed a forced sender disconnect, reconnection and verification of
+  all 24 frames on the same receiver instance. Visual appearance needs a user check.
+- See the [protocol](PROTOCOL.md) and [commands](TESTING.md#independent-synthetic-receiver).
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review
