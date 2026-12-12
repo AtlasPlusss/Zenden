@@ -70,8 +70,13 @@ codec thread. Closing the child ends sender capture even when the source is stat
 
 The Android receiver listens on IPv4 loopback port 7801. A user-authorized ADB
 USB forward maps an ephemeral Windows loopback port to that listener. Windows
-connects only to the supplied loopback port. The Android app generates a fresh
-128-bit pairing code for each listening session and shows it to the user.
+connects only to that loopback port. While the debug receiver is in the foreground,
+the app creates a mode-0600 FIFO in its private cache. The Windows app checks for
+the FIFO and reads 16 bytes with `adb exec-out run-as com.zenden.receiver` over
+the user-authorized USB connection. Android supplies a random key from memory.
+The FIFO stores no secret at rest. Android consumes the key after a successful
+handshake and removes the FIFO when reception stops. Manual pairing remains in
+the Android options menu for the developer launcher.
 
 Before sending pixels, Windows writes ASCII `ZDA1` and a 32-byte random nonce.
 Android returns its own 32-byte random nonce and a 32-byte HMAC-SHA256 over ASCII

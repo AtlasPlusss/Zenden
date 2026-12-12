@@ -128,3 +128,7 @@ prompts for elevation and supports staging an embedded test driver when
 Windows accepts its signature. The owner reported that the preview works.
 Virtual display creation, removal and simultaneous two-device use still need
 scenario-specific results.
+TASK-016 adds automatic USB discovery, ephemeral pairing through the Android
+debug app and a refreshed Windows interface. The Android receiver starts on
+open, enters immersive video playback and reveals controls on double-tap.
+The combined builds are ready for owner validation.

@@ -148,5 +148,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
   confirmed the preview works. The branch incorporates `develop` at `60ca6c1`
   to retain the separate receiver check from PR #10.
 
+## USB discovery and fullscreen playback — TASK-016
+
+- Master Agent used the primary worktree on `feature/task-016-usb-discovery-fullscreen`
+  from `develop` at `5669439` after PR #11.
+- Scope covers ADB discovery, private USB pairing, Windows presentation and
+  immersive Android playback controls.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

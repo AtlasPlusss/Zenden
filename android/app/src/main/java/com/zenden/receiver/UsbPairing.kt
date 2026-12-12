@@ -1,0 +1,57 @@
+package com.zenden.receiver
+
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+
+internal class UsbPairing private constructor(private val path: File) : Closeable {
+    var key: ByteArray? = null
+        private set
+
+    fun offer() {
+        val flags = OsConstants.O_WRONLY or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val pipe = try {
+            Os.open(path.path, flags, 0)
+        } catch (error: ErrnoException) {
+            if (error.errno == OsConstants.ENXIO) return
+            throw IOException("Could not open USB pairing pipe", error)
+        }
+        val fresh = key ?: AndroidUsbProtocol.newKey()
+        try {
+            if (Os.write(pipe, fresh, 0, fresh.size) == fresh.size) {
+                key = fresh
+            }
+        } catch (error: ErrnoException) {
+            if (error.errno != OsConstants.EPIPE) throw IOException("Could not provide USB key", error)
+        } finally {
+            Os.close(pipe)
+        }
+    }
+
+    fun consume() {
+        key?.fill(0)
+        key = null
+    }
+
+    override fun close() {
+        consume()
+        path.delete()
+    }
+
+    companion object {
+        fun open(cache: File): UsbPairing {
+            val path = File(cache, "zenden-usb-pairing")
+            path.delete()
+            try {
+                Os.mkfifo(path.path, 0x180) // 0600
+                return UsbPairing(path)
+            } catch (error: ErrnoException) {
+                path.delete()
+                throw IOException("Could not open USB pairing pipe", error)
+            }
+        }
+    }
+}
