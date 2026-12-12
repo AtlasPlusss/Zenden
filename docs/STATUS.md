@@ -116,5 +116,15 @@ real extension remain pending in an isolated Windows target. See [the lab](IDDCX
 An opt-in Windows test captured its own live window and matched the H.264 color
 painted by the separate private receiver on the development PC. Closing the
 receiver, starting another session, releasing it from the sender and closing
-the source all passed. The system picker and the virtual monitor still need
-interactive acceptance. See [live capture testing](TESTING.md#private-live-receiver).
+the source all passed. See [live capture testing](TESTING.md#private-live-receiver).
+
+The owner prioritized building the Windows and Android preview and will run
+interactive acceptance. TASK-015 adds handle-owned Windows test displays in two
+slots and an Android receiver for authenticated live USB video. Windows Release and
+Android Debug built. See the [USB setup](../android/README.md#use-one-android-device-as-a-windows-display-over-usb).
+The Windows EXE now provides USB device detection and pairing in its own
+window. Sharing an existing source uses the Windows picker. Extended mode
+prompts for elevation and supports staging an embedded test driver when
+Windows accepts its signature. The owner reported that the preview works.
+Virtual display creation, removal and simultaneous two-device use still need
+scenario-specific results.

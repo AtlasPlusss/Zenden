@@ -8,6 +8,7 @@
 | TASK-011 · Prove one Windows virtual display | BLOCKED on an isolated test target | The x64 sample builds and the signed test package and topology comparison are ready. Verify extension, window movement and removal in an isolated Windows target. See [the IddCx lab](IDDCX-LAB.md). |
 | TASK-012 · Send one virtual display to a desktop receiver | BLOCKED on TASK-011 | Capture and decode a window on the additional display with the existing video path or a verified IddCx frame source. Verify text, timing and Stop. |
 | TASK-013 · Route two extended displays independently | BLOCKED on TASK-012 | Two displays show different applications in separate desktop receivers. Closing either receiver leaves the other active. |
+| TASK-015 · Build the Windows and Android USB preview | IN_REVIEW | Create a virtual display per Android USB session, select it for capture, render it on the paired device and remove it on Stop. Two separately launched sessions use distinct display slots. Owner runs interactive acceptance. |
 
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
 toolchain assessment, reuse decisions and acceptance checks. The approved Android

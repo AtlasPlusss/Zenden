@@ -65,3 +65,25 @@ The input queue holds one latest frame and the receiver holds one latest image.
 EOF closes the receiver, and an incomplete or invalid record ends the session.
 Stop cancels the queue and ends the owned child so a pipe write cannot strand the
 codec thread. Closing the child ends sender capture even when the source is static.
+
+## Android USB preview
+
+The Android receiver listens on IPv4 loopback port 7801. A user-authorized ADB
+USB forward maps an ephemeral Windows loopback port to that listener. Windows
+connects only to the supplied loopback port. The Android app generates a fresh
+128-bit pairing code for each listening session and shows it to the user.
+
+Before sending pixels, Windows writes ASCII `ZDA1` and a 32-byte random nonce.
+Android returns its own 32-byte random nonce and a 32-byte HMAC-SHA256 over ASCII
+`receiver` followed by the Windows and Android nonces. Windows verifies the
+proof, then writes a 32-byte HMAC over ASCII `sender` and the same nonces. Android
+verifies it and returns the byte `1` to accept the session. The pairing code is
+the HMAC key. Both endpoints use their platform cryptographic providers. The
+transport is scoped to the ADB USB development connection.
+
+The video records use the private pipe's `ZDP1` envelope and frame settings.
+The first access unit contains the decoder configuration. A header with payload
+length zero and the next expected sequence is an idle heartbeat. It consumes no
+sequence number and lets both sides detect a disconnected sender during a static
+desktop. EOF ends the video session. The Android receiver can accept another
+connection while the user keeps the listener open.

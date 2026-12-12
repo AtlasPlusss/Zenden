@@ -1,12 +1,36 @@
 # Zenden Android receiver
 
 Open `android/` as a project in Android Studio. Use Android SDK API 36 and a
-Gradle JDK of at least 17. The app supports Android API 30 and later. From the
+Gradle JDK 17 or 21. The app supports Android API 30 and later. From the
 repository root on Windows, build it with:
 
 ```powershell
-.\android\gradlew.bat -p android assembleDebug lintDebug
+.\android\gradlew.bat -p android assembleDebug
 ```
+
+## Use one Android device as a Windows display over USB
+
+1. Install the APK on Android. Connect by USB, enable USB debugging and accept
+   the phone's prompt for this PC. Open Zenden and tap **Iniciar por USB**.
+2. Open `zenden.exe`, enter the code shown on Android and click **Compartir
+   con USB**. Select an existing window or display in the Windows picker.
+   Zenden finds ADB from the Android SDK or the Windows application path.
+3. For an independent display, click **Extender escritorio** and approve the
+   Windows administrator prompt. In the elevated Zenden window, enter the code
+   and click **Añadir pantalla**. Use **Extend** in Windows Display settings,
+   then click **Elegir pantalla** in Zenden and select the added monitor.
+4. Click **Detener** in either app to end the session. In extended mode, Windows
+   removes that session's virtual device.
+
+Extended mode requires a test Windows target that accepts the IddCx driver's
+test signature. A handoff EXE built with `ZENDEN_TEST_DRIVER` stages the embedded
+package when you click **Añadir pantalla**. The environment variable points to
+the signed driver folder with the sample's license. See the [IddCx lab](../docs/IDDCX-LAB.md#prepare-a-signed-test-package)
+for the driver setup on the test target.
+
+For a second device, open another Zenden window and use **Pantalla 2**. With
+multiple Android devices attached, enter the desired device's serial in each
+window. The preview uses a 448 × 256 H.264 canvas. See the [wire contract](../docs/PROTOCOL.md#android-usb-preview).
 
 ## Play the Windows test sequence in the emulator
 
@@ -18,7 +42,7 @@ adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.ap
 adb -s emulator-5554 shell am start -n com.zenden.receiver/.ReceiverActivity
 ```
 
-Tap **Iniciar receptor**. The app listens inside the emulator at `127.0.0.1:7800`.
+Tap **Probar patrón**. The app listens inside the emulator at `127.0.0.1:7800`.
 Forward an ephemeral Windows loopback port to it and send the synthetic video:
 
 ```powershell
@@ -31,4 +55,3 @@ Expect a changing color pattern and **Reproducción completa: 24 fotogramas**.
 **Detener** closes the listener. Leaving the app stops the receiver as well.
 The app decodes the [ZDS1](../docs/PROTOCOL.md#independent-synthetic-h264-receiver)
 diagnostic with Android [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec).
-Desktop extension and authenticated cross-device delivery are later milestones.

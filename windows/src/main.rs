@@ -1,6 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod android_adb;
+#[cfg(windows)]
+mod android_usb;
+#[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod codec;
@@ -17,13 +21,23 @@ mod preview;
 mod private_pipe;
 #[cfg(windows)]
 mod receiver;
+#[cfg(windows)]
+mod virtual_display;
 
 #[cfg(windows)]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
-        [] => desktop::run(desktop::Mode::Capture),
+        [] => desktop::run(desktop::Mode::AndroidSetup { extended: false }),
+        [mode] if mode == "--android-extend" => {
+            desktop::run(desktop::Mode::AndroidSetup { extended: true })
+        }
+        [mode] if mode == "--capture" => desktop::run(desktop::Mode::Capture),
         [mode] if mode == "--receive-local-pipe" => desktop::run(desktop::Mode::PrivateReceiver),
+        [mode, port, slot] if mode == "--android-usb" => {
+            android_usb::Target::from_environment(port, slot)
+                .and_then(|target| desktop::run(desktop::Mode::AndroidUsb(target)))
+        }
         [mode, port] if mode == "--receive-synthetic" => port
             .parse::<u16>()
             .map_err(|_| {
@@ -35,7 +49,7 @@ fn main() {
             .and_then(|port| desktop::run(desktop::Mode::SyntheticReceiver(port))),
         _ => Err(windows::core::Error::new(
             windows::Win32::Foundation::E_INVALIDARG,
-            "Usage: zenden [--receive-synthetic <port>]",
+            "Usage: zenden [--receive-synthetic <port> | --android-usb <forwarded-port> <slot>]",
         )),
     };
     if let Err(error) = result {

@@ -19,12 +19,20 @@ pub(crate) fn write_frame(writer: &mut impl Write, sequence: u64, bytes: &[u8]) 
             "Encoded frame size is outside the private pipe limit",
         ));
     }
+    write_header(writer, sequence, bytes.len() as u32)?;
+    writer.write_all(bytes)
+}
+
+pub(crate) fn write_heartbeat(writer: &mut impl Write, sequence: u64) -> io::Result<()> {
+    write_header(writer, sequence, 0)
+}
+
+fn write_header(writer: &mut impl Write, sequence: u64, length: u32) -> io::Result<()> {
     let mut header = [0; 16];
     header[..4].copy_from_slice(&MAGIC);
     header[4..12].copy_from_slice(&sequence.to_be_bytes());
-    header[12..].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
-    writer.write_all(&header)?;
-    writer.write_all(bytes)
+    header[12..].copy_from_slice(&length.to_be_bytes());
+    writer.write_all(&header)
 }
 
 fn read_frame(reader: &mut impl Read, sequence: u64, bytes: &mut Vec<u8>) -> io::Result<bool> {

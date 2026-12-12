@@ -16,7 +16,9 @@ import java.nio.ByteBuffer
 
 internal class ReceiverSession(
     private val surface: Surface,
+    private val usbKey: ByteArray?,
     private val onStatus: (String) -> Unit,
+    private val onVideoVisible: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
 ) : Closeable {
     private val gate = Any()
@@ -37,15 +39,16 @@ internal class ReceiverSession(
     }
 
     private fun run() {
+        val port = if (usbKey != null) AndroidUsbProtocol.PORT else SyntheticProtocol.PORT
         try {
             ServerSocket().use { server ->
                 synchronized(gate) {
                     if (stopped) return
                     listener = server
                     server.reuseAddress = true
-                    server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), SyntheticProtocol.PORT), 1)
+                    server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
                 }
-                report("En espera en el puerto ${SyntheticProtocol.PORT}")
+                report(if (usbKey != null) "En espera de Windows por USB" else "En espera en el puerto $port")
                 while (!stopped) {
                     server.accept().use { socket ->
                         synchronized(gate) {
@@ -54,7 +57,7 @@ internal class ReceiverSession(
                         }
                         try {
                             val rendered = decode(socket)
-                            report("Reproducción completa: $rendered fotogramas. En espera.")
+                            report(if (usbKey != null) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
                         } catch (_: IOException) {
                             if (!stopped) report("El emisor se desconectó o la secuencia no es válida. En espera.")
                         } catch (error: RuntimeException) {
@@ -63,6 +66,7 @@ internal class ReceiverSession(
                                 report("Error del decodificador. En espera.")
                             }
                         } finally {
+                            if (usbKey != null) onVideoVisible(false)
                             synchronized(gate) { connection = null }
                         }
                     }
@@ -80,11 +84,21 @@ internal class ReceiverSession(
         socket.soTimeout = 4_000
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val buffer = ByteArray(SyntheticProtocol.MAX_UNIT)
-        val firstSize = SyntheticProtocol.readUnit(input, 0, buffer)
+        if (usbKey != null) {
+            AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
+            report("Conectado por USB. En espera de vídeo.")
+        }
+        fun readUnit(sequence: Long): Int? =
+            if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer)
+            else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
+
+        var firstSize: Int
+        do { firstSize = readUnit(0) ?: return 0 } while (firstSize == 0)
         val first = SyntheticProtocol.splitFirstFrame(buffer, firstSize)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, SyntheticProtocol.WIDTH, SyntheticProtocol.HEIGHT)
         format.setByteBuffer("csd-0", ByteBuffer.wrap(first.sps))
         format.setByteBuffer("csd-1", ByteBuffer.wrap(first.pps))
+        if (usbKey != null) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
 
         val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         var rendered = 0
@@ -103,7 +117,11 @@ internal class ReceiverSession(
                         decoder.releaseOutputBuffer(index, show)
                         if (show) {
                             rendered++
-                            report("Reproduciendo: $rendered / ${SyntheticProtocol.FRAMES}")
+                            if (usbKey == null) report("Reproduciendo: $rendered / ${SyntheticProtocol.FRAMES}")
+                            else if (rendered == 1) {
+                                onVideoVisible(true)
+                                report("Mostrando la pantalla de Windows")
+                            }
                         }
                         if (eos) return true
                     }
@@ -112,7 +130,7 @@ internal class ReceiverSession(
                 throw IOException("Receiver stopped")
             }
 
-            fun queue(bytes: ByteArray, size: Int, sequence: Int, flags: Int = 0) {
+            fun queue(bytes: ByteArray, size: Int, sequence: Long, flags: Int = 0) {
                 val deadline = System.nanoTime() + 2_000_000_000L
                 while (!stopped && System.nanoTime() < deadline) {
                     val index = decoder.dequeueInputBuffer(10_000)
@@ -131,18 +149,22 @@ internal class ReceiverSession(
 
             queue(first.pixels, first.pixels.size, 0)
             drain(10_000)
-            for (sequence in 1 until SyntheticProtocol.FRAMES) {
-                val size = SyntheticProtocol.readUnit(input, sequence, buffer)
-                queue(buffer, size, sequence)
+            var sequence = 1L
+            while (usbKey != null || sequence < SyntheticProtocol.FRAMES) {
+                val size = readUnit(sequence) ?: break
+                if (size > 0) {
+                    queue(buffer, size, sequence)
+                    sequence++
+                }
                 drain(10_000)
             }
-            if (input.read() != -1) throw IOException("Trailing data after the final diagnostic frame")
-            queue(buffer, 0, SyntheticProtocol.FRAMES, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            if (usbKey == null && input.read() != -1) throw IOException("Trailing data after the final diagnostic frame")
+            queue(buffer, 0, sequence, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             val deadline = System.nanoTime() + 2_000_000_000L
             while (!drain(20_000)) {
                 if (System.nanoTime() >= deadline) throw IOException("Decoder drain timed out")
             }
-            if (rendered != SyntheticProtocol.FRAMES) throw IOException("Decoded frame count mismatch")
+            if (usbKey == null && rendered != SyntheticProtocol.FRAMES) throw IOException("Decoded frame count mismatch")
             return rendered
         } finally {
             decoder.release()

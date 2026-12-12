@@ -1,0 +1,33 @@
+use std::fmt::Write;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=ZENDEN_TEST_DRIVER");
+    let path = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
+        .join("test_driver.rs");
+    let mut files = String::from("pub(super) static DRIVER: &[(&str, &[u8])] = &[\n");
+    if let Some(directory) = std::env::var_os("ZENDEN_TEST_DRIVER") {
+        let directory = PathBuf::from(directory);
+        for name in [
+            "IddSampleDriver.inf",
+            "IddSampleDriver.dll",
+            "iddsampledriver.cat",
+            "ZendenIddCxLab.cer",
+            "LICENSE",
+        ] {
+            let file = directory
+                .join(name)
+                .canonicalize()
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            println!("cargo:rerun-if-changed={}", file.display());
+            writeln!(
+                files,
+                "    ({name:?}, include_bytes!({:?})),",
+                file.to_str().expect("Unicode driver path")
+            )
+            .expect("write driver entry");
+        }
+    }
+    files.push_str("];\n");
+    std::fs::write(path, files).expect("write test driver metadata");
+}
