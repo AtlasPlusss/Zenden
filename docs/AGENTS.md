@@ -21,10 +21,12 @@ operations instead of asking the owner to execute commands available to agents.
 
 ## Purpose and scope
 
-Build a primarily Rust desktop application for explicit, low-latency, stable, secure
-screen streaming. Computer-to-phone and phone-to-computer are potential eventual
-directions, not implemented capabilities. Desktop development is the absolute priority;
-it must be independently testable with diagnostic receivers or simulated clients.
+Build a primarily Rust desktop application that extends the Windows desktop onto
+one or two phones or tablets. Each connected device should show an independent
+additional display. See [the product goal and acceptance scenarios](PRODUCT.md).
+Screen streaming is the delivery mechanism. Prioritize Windows host development and
+validate it independently with desktop diagnostic receivers or simulated clients.
+Reverse streaming remains a future possibility.
 
 No Android application, Kotlin code, mobile modules, Android dependencies, branches,
 worktrees or Android agents without explicit authorization. Future Kotlin knowledge

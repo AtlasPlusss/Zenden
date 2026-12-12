@@ -3,6 +3,13 @@
 The owner approved Windows x64, a Rust sender and a desktop diagnostic receiver on
 2026-12-11. Milestone implementation details remain proposed pending technology evaluation.
 
+The [primary product goal](PRODUCT.md) is extending the Windows desktop onto one
+or two phones or tablets. The existing desktop streaming work is the foundation.
+The next architectural milestone is an independent Windows display that can feed
+a diagnostic receiver. After validating one display, validate two distinct displays
+and disconnect either without interrupting the other. Evaluate the mobile receiver
+and authenticated device transport after the Windows display design is understood.
+
 | Phase | Outcome | Prerequisites |
 | --- | --- | --- |
 | 0 | Audited environment, Gitflow and operational documentation | Empty repository inspection |
