@@ -78,5 +78,9 @@ TASK-005 tested the owner-approved Media Foundation H.264 candidate on 2026-12-1
 The release run decoded all 30 synthetic 720p frames and verified timestamps,
 geometry and color. See [results and limitations](TESTING.md#native-codec-experiment).
 The product codec and the live receiver integration remain open.
+TASK-006 adds a local preview of the selected capture source. It uses the existing
+Windows bindings and limits the readback cadence and preview dimensions. The
+release build, Clippy, all nine automated tests and preview control startup
+and shutdown passed. A live picker session remains to be verified.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.

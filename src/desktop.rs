@@ -1,9 +1,15 @@
 use crate::capture::{Capture, CaptureUpdate};
+use crate::preview::{HEIGHT, Image, WIDTH};
+use std::cell::RefCell;
 use windows::Graphics::Capture::{
     GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, S_OK, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, COLOR_WINDOW, DIB_RGB_COLORS,
+    EndPaint, FillRect, GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    StretchDIBits,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -17,6 +23,11 @@ const STOP: usize = 102;
 const COMMAND: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 
+thread_local! {
+    // There is one preview control on the UI thread. Only owned, reduced images reach it.
+    static PREVIEW: RefCell<Option<Image>> = const { RefCell::new(None) };
+}
+
 enum State {
     Idle,
     Selecting(IAsyncOperation<GraphicsCaptureItem>),
@@ -28,6 +39,7 @@ struct Window {
     start: HWND,
     stop: HWND,
     status: HWND,
+    preview: HWND,
     state: State,
 }
 
@@ -71,9 +83,18 @@ impl Window {
                 }
             },
             State::Active(capture) => match capture.update()? {
-                CaptureUpdate::Waiting => {}
+                CaptureUpdate::Busy => {}
                 CaptureUpdate::SourceClosed => self.stop("The selected source closed."),
-                CaptureUpdate::Sample(sample, replacements) => {
+                CaptureUpdate::Active {
+                    sample,
+                    replacements,
+                    preview,
+                    clear_preview,
+                } => {
+                    if preview.is_some() || clear_preview {
+                        self.show_preview(preview);
+                    }
+                    let Some(sample) = sample else { return Ok(()) };
                     let seconds = sample.elapsed_ticks as f64 / 10_000_000.0;
                     let fps = if seconds > 0.0 {
                         (sample.sequence - 1) as f64 / seconds
@@ -96,8 +117,15 @@ impl Window {
     }
 
     fn stop(&mut self, status: &str) {
+        self.show_preview(None);
         release(std::mem::replace(&mut self.state, State::Idle));
         self.controls(status);
+    }
+
+    fn show_preview(&self, image: Option<Image>) {
+        PREVIEW.with(|current| current.replace(image));
+        // This child HWND belongs to the UI thread. The next paint draws its owned image.
+        let _ = unsafe { InvalidateRect(Some(self.preview), None, false) };
     }
 
     fn status(&self, text: &str) {
@@ -118,6 +146,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        PREVIEW.with(|current| current.replace(None));
         release(std::mem::replace(&mut self.state, State::Idle));
     }
 }
@@ -211,6 +240,16 @@ fn create_window() -> Result<Window> {
         if RegisterClassW(&class) == 0 {
             return Err(Error::from_thread());
         }
+        let preview_class = w!("ZendenLocalPreview");
+        let preview_window = WNDCLASSW {
+            hInstance: instance,
+            lpszClassName: preview_class,
+            lpfnWndProc: Some(preview_proc),
+            ..Default::default()
+        };
+        if RegisterClassW(&preview_window) == 0 {
+            return Err(Error::from_thread());
+        }
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class_name,
@@ -219,7 +258,7 @@ fn create_window() -> Result<Window> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             490,
-            192,
+            448,
             None,
             None,
             Some(instance),
@@ -267,13 +306,85 @@ fn create_window() -> Result<Window> {
             Some(instance),
             None,
         )?;
+        let preview = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            preview_class,
+            w!("Local capture preview"),
+            WS_VISIBLE | WS_CHILD,
+            18,
+            144,
+            WIDTH as i32,
+            HEIGHT as i32,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )?;
         Ok(Window {
             hwnd,
             start,
             stop,
             status,
+            preview,
             state: State::Idle,
         })
+    }
+}
+
+extern "system" fn preview_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // Windows supplies this control's HWND and owns the paint DC until EndPaint.
+    unsafe {
+        if message != WM_PAINT {
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut paint);
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_ok() {
+            FillRect(dc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+            PREVIEW.with(|current| {
+                let current = current.borrow();
+                let Some(image) = current.as_ref() else {
+                    return;
+                };
+                let width = image.width as i32;
+                let height = image.height as i32;
+                let bitmap = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                StretchDIBits(
+                    dc,
+                    (client.right - width) / 2,
+                    (client.bottom - height) / 2,
+                    width,
+                    height,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(image.pixels.as_ptr().cast()),
+                    &bitmap,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+            });
+        }
+        let _ = EndPaint(hwnd, &paint);
+        LRESULT(0)
     }
 }
 

@@ -20,15 +20,22 @@ cargo build --locked --release
 2. Click **Select and start** and cancel the picker. Confirm the app returns to an
    idle state. Open the picker again and select the test window.
 3. Change the test window content. Confirm the capture indicator is visible and
-   that the diagnostic reports increasing frame counts and the source dimensions.
-   Resize the test window and confirm that the reported dimensions update.
-4. Click **Stop**. Confirm the indicator disappears and the diagnostic stops
-   updating. Start again and close the source. Repeat once by closing Zenden
+   that the diagnostic shows the source in the preview and reports increasing
+   frame counts. Resize the test window and confirm both the reported dimensions
+   and the preview aspect ratio update.
+4. Click **Stop**. Confirm the indicator disappears and the preview clears.
+   Start again and close the source. Repeat once by closing Zenden
    during capture. Record each outcome and the display scale and GPU driver.
 
 The UI reports average capture FPS, replacement count for the one-slot metadata
 queue and the age of the most recent displayed sample. These measurements do not
 describe platform drops or video delivery latency.
+
+The preview uses one staging texture and schedules at most eight readbacks per
+second at a stable source size. It keeps the aspect ratio within 448 × 252 pixels and clears the stored
+image on stop or source closure. A synthetic D3D11 WARP test covers staging copy,
+nonblocking readback and pending-image invalidation on resize. For the manual
+check, choose a separate test window to avoid a recursive display preview.
 
 ## Native codec experiment
 
