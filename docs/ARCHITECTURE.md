@@ -1,8 +1,9 @@
 # Initial architecture assessment
 
 The owner approved the Windows x64 MVP and the native capture diagnostic.
-The current implementation covers local capture metadata and a separate synthetic
-sender-to-receiver test. See the [loopback contract](PROTOCOL.md).
+The current implementation covers local capture metadata, a separate synthetic
+sender-to-receiver test and a same-process native H.264 experiment. See the
+[loopback contract](PROTOCOL.md) and [codec results](TESTING.md#native-codec-experiment).
 Codec, transport and receiver technology choices remain open.
 
 ## Approved desktop MVP scope

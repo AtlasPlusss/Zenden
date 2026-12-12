@@ -44,7 +44,7 @@ Owner decision, 2026-12-11: Windows x64 with Rust sender and a desktop diagnosti
 receiver is approved before mobile development. Capture/codec/UI/transport choices
 remain open. Scope approval does not approve critical dependencies or select a stack.
 
-## Validation
+## Foundation validation snapshot
 
 | Check | Result | Evidence/limit |
 | --- | --- | --- |
@@ -74,5 +74,9 @@ TASK-004 verified 30 synthetic 320 × 180 BGRA8 frames over loopback, totaling
 6,912,000 payload bytes in a 20.6 ms release run. Five automated tests and strict
 Clippy passed. The timing covers generation, local TCP and verification, without
 live capture, a codec or rendering. See the [loopback contract](PROTOCOL.md).
+TASK-005 tested the owner-approved Media Foundation H.264 candidate on 2026-12-12.
+The release run decoded all 30 synthetic 720p frames and verified timestamps,
+geometry and color. See [results and limitations](TESTING.md#native-codec-experiment).
+The product codec and the live receiver integration remain open.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.
