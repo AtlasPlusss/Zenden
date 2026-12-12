@@ -86,6 +86,16 @@
   all 24 frames on the same receiver instance. Visual appearance needs a user check.
 - See the [protocol](PROTOCOL.md) and [commands](TESTING.md#independent-synthetic-receiver).
 
+## TASK-009 — Send selected capture to a private local window
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW for live acceptance.
+  Branch `feature/task-009-private-live-receiver`, based on merged `develop`
+  at `496ffb0` after PR #2.
+- Open the child only after the user chooses the private receiver action and selects
+  a source. Use an inherited pipe with bounded H.264 records and queues.
+- Verify the two shutdown directions, picker cancellation and live presentation.
+  See [the private receiver check](TESTING.md#private-live-receiver).
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review
