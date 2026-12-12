@@ -14,13 +14,16 @@ mod peer;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
+mod private_pipe;
+#[cfg(windows)]
 mod receiver;
 
 #[cfg(windows)]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
-        [] => desktop::run(None),
+        [] => desktop::run(desktop::Mode::Capture),
+        [mode] if mode == "--receive-local-pipe" => desktop::run(desktop::Mode::PrivateReceiver),
         [mode, port] if mode == "--receive-synthetic" => port
             .parse::<u16>()
             .map_err(|_| {
@@ -29,7 +32,7 @@ fn main() {
                     "Expected a loopback port",
                 )
             })
-            .and_then(|port| desktop::run(Some(port))),
+            .and_then(|port| desktop::run(desktop::Mode::SyntheticReceiver(port))),
         _ => Err(windows::core::Error::new(
             windows::Win32::Foundation::E_INVALIDARG,
             "Usage: zenden [--receive-synthetic <port>]",

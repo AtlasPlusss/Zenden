@@ -89,6 +89,19 @@ and [AVC licensing program](https://www.via-la.com/licensing-programs/avc-h-264/
 `zenden-peer verify <port>` provides a single-session console receiver for checking
 the same decoding and validation without opening the desktop window.
 
+## Private live receiver
+
+1. Run `cargo run --locked` on Windows and open a benign test window.
+2. Click **Send to local window**, choose that test window, and confirm the
+   separate **Zenden Private Receiver** shows its changing content.
+3. Close the receiver while the test window is static. Confirm the capture window
+   reports that the receiver closed and the capture indicator disappears.
+4. Start again and click **Stop** in the capture window. Confirm the child window
+   closes and the sender becomes ready for a new capture. Also check picker cancel.
+
+The automated pipe tests cover actual Media Foundation encode/decode through an
+anonymous pipe, clean EOF and rejection of oversized or incomplete records.
+
 Native toolchain checks must distinguish tools absent from PATH from tools not installed.
 Use a temporary isolated hello-world build if useful to verify the linker; it does not
 validate Zenden. Do not capture the screen as an environment probe.

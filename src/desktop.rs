@@ -25,6 +25,7 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 const START: usize = 101;
 const STOP: usize = 102;
 const STATUS: usize = 103;
+const SEND: usize = 104;
 const COMMAND: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 
@@ -36,13 +37,21 @@ thread_local! {
 
 enum State {
     Idle,
-    Selecting(IAsyncOperation<GraphicsCaptureItem>),
-    Active { capture: Capture, codec: Worker },
+    Selecting {
+        operation: IAsyncOperation<GraphicsCaptureItem>,
+        send: bool,
+    },
+    Active {
+        capture: Capture,
+        codec: Worker,
+        send: bool,
+    },
 }
 
 struct Window {
     hwnd: HWND,
     start: HWND,
+    send: HWND,
     stop: HWND,
     status: HWND,
     metrics: HWND,
@@ -53,7 +62,7 @@ struct Window {
 }
 
 impl Window {
-    fn start_selection(&mut self) -> Result<()> {
+    fn start_selection(&mut self, send: bool) -> Result<()> {
         if !matches!(self.state, State::Idle) || self.retiring.is_some() {
             return Ok(());
         }
@@ -65,8 +74,15 @@ impl Window {
         let initializer = picker.cast::<IInitializeWithWindow>()?;
         // The top-level HWND belongs to this STA and stays alive while the picker runs.
         unsafe { initializer.Initialize(self.hwnd)? };
-        self.state = State::Selecting(picker.PickSingleItemAsync()?);
-        self.controls("Choose a window or display in the Windows picker.");
+        self.state = State::Selecting {
+            operation: picker.PickSingleItemAsync()?,
+            send,
+        };
+        self.controls(if send {
+            "Choose a source to send to the local receiver window."
+        } else {
+            "Choose a window or display in the Windows picker."
+        });
         Ok(())
     }
 
@@ -79,7 +95,7 @@ impl Window {
         }
         match &self.state {
             State::Idle => {}
-            State::Selecting(operation) => match operation.Status()? {
+            State::Selecting { operation, send } => match operation.Status()? {
                 AsyncStatus::Started => {}
                 AsyncStatus::Canceled => self.stop("Selection canceled."),
                 _ => {
@@ -93,15 +109,33 @@ impl Window {
                         Err(error) => return Err(error),
                     };
                     self.status("Starting capture...");
+                    let send = *send;
                     let capture = Capture::start(item)?;
                     self.state = State::Active {
                         capture,
-                        codec: Worker::start()?,
+                        codec: if send {
+                            Worker::start_child()?
+                        } else {
+                            Worker::start()?
+                        },
+                        send,
                     };
-                    self.controls("Capturing. Waiting for the first decoded frame...");
+                    self.controls(if send {
+                        "Sending capture to the private receiver window."
+                    } else {
+                        "Capturing. Waiting for the first decoded frame..."
+                    });
                 }
             },
-            State::Active { capture, codec } => {
+            State::Active {
+                capture,
+                codec,
+                send,
+            } => {
+                if *send && codec.child_closed()? {
+                    self.stop("The receiver closed. Capture stopped.");
+                    return Ok(());
+                }
                 match capture.update()? {
                     CaptureUpdate::Busy => return Ok(()),
                     CaptureUpdate::SourceClosed => {
@@ -130,13 +164,20 @@ impl Window {
                                 0.0
                             };
                             self.status(&format!(
-                                "Capturing · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
+                                "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
+                                if *send { "Sending to local receiver" } else { "Capturing" },
                                 sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
                             ));
                         }
                     }
                 }
                 let (decoded, replaced) = codec.take()?;
+                if *send {
+                    self.set_metrics(&format!(
+                        "Private H.264 pipe · {replaced} queue replacements"
+                    ));
+                    return Ok(());
+                }
                 if let Some(frame) = decoded {
                     self.show_preview(Some(frame));
                 }
@@ -193,6 +234,7 @@ impl Window {
         // Both controls are owned by this parent window and UI thread.
         unsafe {
             let _ = EnableWindow(self.start, idle && self.retiring.is_none());
+            let _ = EnableWindow(self.send, idle && self.retiring.is_none());
             let _ = EnableWindow(self.stop, !idle);
         }
     }
@@ -208,11 +250,11 @@ impl Drop for Window {
 fn release(state: State) -> Option<JoinHandle<()>> {
     match state {
         State::Idle => None,
-        State::Selecting(operation) => {
+        State::Selecting { operation, .. } => {
             let _ = operation.Cancel();
             None
         }
-        State::Active { capture, codec } => {
+        State::Active { capture, codec, .. } => {
             let worker = codec.stop();
             drop(capture);
             worker
@@ -220,24 +262,34 @@ fn release(state: State) -> Option<JoinHandle<()>> {
     }
 }
 
-pub(crate) fn run(receiver_port: Option<u16>) -> Result<()> {
+pub(crate) enum Mode {
+    Capture,
+    SyntheticReceiver(u16),
+    PrivateReceiver,
+}
+
+pub(crate) fn run(mode: Mode) -> Result<()> {
     let _apartment = Apartment::initialize()?;
-    let receiver = receiver_port
-        .map(Receiver::start)
-        .transpose()
-        .map_err(Error::from)?;
+    let receiver = match mode {
+        Mode::Capture => None,
+        Mode::SyntheticReceiver(port) => Some(Receiver::start(port).map_err(Error::from)?),
+        Mode::PrivateReceiver => Some(Receiver::from_pipe().map_err(Error::from)?),
+    };
     let mut window = create_window()?;
     if let Some(receiver) = &receiver {
         // Receiver mode has no capture controls and uses the same paint surface.
         unsafe {
             let _ = ShowWindow(window.start, SW_HIDE);
             let _ = ShowWindow(window.stop, SW_HIDE);
-            SetWindowTextW(window.hwnd, w!("Zenden Synthetic Receiver"))?;
+            let _ = ShowWindow(window.send, SW_HIDE);
+            let title = if matches!(mode, Mode::PrivateReceiver) {
+                w!("Zenden Private Receiver")
+            } else {
+                w!("Zenden Synthetic Receiver")
+            };
+            SetWindowTextW(window.hwnd, title)?;
         }
-        window.status(&format!(
-            "Listening at 127.0.0.1:{} for synthetic H.264",
-            receiver.port
-        ));
+        window.status(&receiver.waiting);
     } else {
         window.controls("Ready. Choose a window or display to begin.");
     }
@@ -256,8 +308,8 @@ pub(crate) fn run(receiver_port: Option<u16>) -> Result<()> {
             }
             if message.hwnd == window.hwnd {
                 let result = match message.message {
-                    COMMAND if message.wParam.0 == START && receiver.is_none() => {
-                        window.start_selection()
+                    COMMAND if matches!(message.wParam.0, START | SEND) && receiver.is_none() => {
+                        window.start_selection(message.wParam.0 == SEND)
                     }
                     COMMAND if message.wParam.0 == STOP && receiver.is_none() => {
                         window.stop("Capture stopped.");
@@ -275,7 +327,11 @@ pub(crate) fn run(receiver_port: Option<u16>) -> Result<()> {
                                 });
                                 let _ = InvalidateRect(Some(window.preview), None, false);
                             }
-                            Ok(())
+                            if update.finished {
+                                DestroyWindow(window.hwnd)
+                            } else {
+                                Ok(())
+                            }
                         } else {
                             window.tick()
                         }
@@ -390,6 +446,20 @@ fn create_window() -> Result<Window> {
             Some(instance),
             None,
         )?;
+        let send = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            w!("Send to local window"),
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP,
+            270,
+            16,
+            196,
+            32,
+            Some(hwnd),
+            Some(HMENU(SEND as *mut _)),
+            Some(instance),
+            None,
+        )?;
         let status = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -435,6 +505,7 @@ fn create_window() -> Result<Window> {
         Ok(Window {
             hwnd,
             start,
+            send,
             stop,
             status,
             metrics,
@@ -517,7 +588,7 @@ extern "system" fn window_proc(
     // Windows supplies a valid handle and arguments for this registered window proc.
     unsafe {
         match message {
-            WM_COMMAND if wparam.0 >> 16 == 0 && matches!(wparam.0, START | STOP) => {
+            WM_COMMAND if wparam.0 >> 16 == 0 && matches!(wparam.0, START | SEND | STOP) => {
                 // Queue the action so opening the picker cannot reenter application state.
                 let _ = PostMessageW(Some(hwnd), COMMAND, wparam, LPARAM(0));
                 LRESULT(0)
