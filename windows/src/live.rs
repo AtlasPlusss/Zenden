@@ -2,6 +2,7 @@ use crate::codec::{Codec, StreamEncoder, convert_bgra, failure};
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -38,7 +39,11 @@ impl Worker {
     pub(crate) fn start_child() -> Result<Self> {
         // The explicitly requested receiver is our own executable and gets the
         // private read endpoint as stdin. The parent retains the sole write end.
-        let mut child = Command::new(std::env::current_exe()?)
+        Self::start_child_from(&std::env::current_exe()?)
+    }
+
+    pub(crate) fn start_child_from(executable: &Path) -> Result<Self> {
+        let mut child = Command::new(executable)
             .arg("--receive-local-pipe")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -49,6 +54,11 @@ impl Worker {
             return Err(failure("Could not open the private receiver pipe"));
         };
         Self::spawn(Some(writer), Some(child))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn child_id(&self) -> Option<u32> {
+        Some(self.child.as_ref()?.lock().ok()?.id())
     }
 
     fn spawn(writer: Option<ChildStdin>, mut child: Option<Child>) -> Result<Self> {
