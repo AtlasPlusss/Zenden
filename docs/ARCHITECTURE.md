@@ -1,5 +1,17 @@
 # Initial architecture assessment
 
+The [product goal](PRODUCT.md) is Windows desktop extension onto up to two mobile
+displays. The desktop streaming diagnostics described below validate the video path.
+
+## Extended display boundary
+
+Windows must discover, arrange and remove an independent display for each connected
+receiver. Keep display lifecycle separate from capture, encoding and delivery. The
+sender must maintain an explicit mapping from each Windows display to its receiver
+so two devices can show different content and one can disconnect independently.
+The [indirect display driver model](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/indirect-display-driver-model-overview)
+is a candidate to evaluate. The chosen driver and frame acquisition design are open.
+
 The owner approved the Windows x64 MVP and the native capture diagnostic.
 The current implementation covers local capture metadata and preview, a separate synthetic
 sender-to-receiver test and a same-process native H.264 experiment. See the
@@ -34,6 +46,7 @@ present their trade-offs and obtain required dependency/architecture approval fi
 
 | Area | Evaluation required | Gate |
 | --- | --- | --- |
+| Extended display | Evaluate IddCx, Windows display lifecycle, frame acquisition, signing and rollback | Prove one independent display, then two |
 | Capture | Native Windows APIs versus maintained Rust adapters; consent, GPU, copy costs | Confirm first target and present trade-offs |
 | Media | Hardware/software codec and format options; latency, license, receiver support | Present benchmark plan and license implications |
 | Transport | Established TCP/UDP/QUIC/WebRTC approaches; trust, encryption, complexity | Define trust model and local test limits |
