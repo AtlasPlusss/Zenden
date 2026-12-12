@@ -122,3 +122,7 @@ interactive acceptance. TASK-015 adds handle-owned Windows test displays in two
 slots and an Android receiver for authenticated live USB video. Windows Release and
 Android Debug built. Driver loading, actual desktop extension and USB video
 have yet to be exercised together. See the [USB setup](../android/README.md#use-one-android-device-as-a-windows-display-over-usb).
+The Windows EXE now provides USB device detection and pairing in its own
+window. Sharing an existing source uses the Windows picker. Extended mode
+prompts for elevation and supports staging an embedded test driver when
+Windows accepts its signature.

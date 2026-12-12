@@ -1,10 +1,11 @@
-use crate::android_usb;
 use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
 use crate::virtual_display::VirtualDisplay;
+use crate::{android_adb, android_usb};
 use std::cell::{Cell, RefCell};
+use std::sync::mpsc::{self, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows::Win32::UI::Shell::IInitializeWithWindow;
+use windows::Win32::UI::Shell::{IInitializeWithWindow, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HRESULT, HSTRING, Interface, PCWSTR, Result, w};
 use windows_future::{AsyncStatus, IAsyncOperation};
@@ -57,6 +58,93 @@ struct AndroidDisplay {
     target: android_usb::Target,
     device: Option<VirtualDisplay>,
     pending_since: Option<Instant>,
+    extended: bool,
+}
+
+struct UsbSetup {
+    controls: [HWND; 6],
+    extended: bool,
+    pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
+    forward: Option<android_adb::Forward>,
+}
+
+impl UsbSetup {
+    fn create(owner: HWND, extended: bool) -> Result<Self> {
+        let instance = unsafe { GetModuleHandleW(None)? }.into();
+        let field = |class, text, styles: WINDOW_STYLE, x, y, width, height| {
+            // All child controls belong to the active UI thread's window.
+            unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    class,
+                    text,
+                    WS_CHILD | WS_VISIBLE | styles,
+                    x,
+                    y,
+                    width,
+                    height,
+                    Some(owner),
+                    None,
+                    Some(instance),
+                    None,
+                )
+            }
+        };
+        let label = WINDOW_STYLE::default();
+        let edit = WS_BORDER | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        Ok(Self {
+            controls: [
+                field(
+                    w!("STATIC"),
+                    w!("Código de Android"),
+                    label,
+                    18,
+                    155,
+                    435,
+                    24,
+                )?,
+                field(
+                    w!("EDIT"),
+                    w!(""),
+                    edit | WINDOW_STYLE(ES_PASSWORD as u32),
+                    18,
+                    181,
+                    435,
+                    28,
+                )?,
+                field(
+                    w!("STATIC"),
+                    w!("Número de serie (solo con varios teléfonos)"),
+                    label,
+                    18,
+                    222,
+                    435,
+                    24,
+                )?,
+                field(w!("EDIT"), w!(""), edit, 18, 248, 435, 28)?,
+                field(
+                    w!("STATIC"),
+                    w!("Pantalla (1 o 2)"),
+                    label,
+                    18,
+                    289,
+                    435,
+                    24,
+                )?,
+                field(w!("EDIT"), w!("1"), edit, 18, 315, 70, 28)?,
+            ],
+            extended,
+            pending: None,
+            forward: None,
+        })
+    }
+}
+
+fn window_text(window: HWND) -> String {
+    let mut text = [0; 256];
+    // Windows writes no more than the supplied space, including the terminator.
+    let len = unsafe { GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..len as usize])
 }
 
 struct Window {
@@ -71,9 +159,72 @@ struct Window {
     retiring: Option<JoinHandle<()>>,
     last_paint_ms: Option<u128>,
     android: Option<AndroidDisplay>,
+    usb_setup: Option<UsbSetup>,
 }
 
 impl Window {
+    fn command(&mut self, command: usize) -> Result<()> {
+        if command == STOP {
+            self.stop(if self.usb_setup.is_some() {
+                "Sesión detenida."
+            } else {
+                "Capture stopped."
+            });
+            return Ok(());
+        }
+        if let Some(setup) = self.usb_setup.as_mut()
+            && setup.forward.is_none()
+        {
+            if setup.pending.is_some() || self.retiring.is_some() {
+                return Ok(());
+            }
+            if command == SEND && !setup.extended {
+                let path = HSTRING::from(std::env::current_exe()?.as_os_str());
+                // Launch only our own executable and let Windows handle elevation.
+                let launched = unsafe {
+                    ShellExecuteW(
+                        Some(self.hwnd),
+                        w!("runas"),
+                        &path,
+                        w!("--android-extend"),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if launched.0 as isize > 32 {
+                    unsafe { DestroyWindow(self.hwnd)? };
+                } else {
+                    self.status("Para extender el escritorio, acepta la solicitud de Windows.");
+                }
+                return Ok(());
+            }
+            let code = window_text(setup.controls[1]);
+            let serial = window_text(setup.controls[3]);
+            let slot = window_text(setup.controls[5]);
+            let extended = setup.extended;
+            // Validate the form before creating a USB forward.
+            android_usb::Target::new(1, slot.trim(), &code)?;
+            let (sender, pending) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("zenden-usb-setup".into())
+                .spawn(move || {
+                    let result = (|| -> Result<_> {
+                        let forward = android_adb::Forward::open(serial.trim())?;
+                        let target = android_usb::Target::new(forward.port, slot.trim(), &code)?;
+                        if extended {
+                            crate::virtual_display::stage_embedded_package()?;
+                        }
+                        Ok((forward, target))
+                    })();
+                    let _ = sender.send(result);
+                })?;
+            setup.pending = Some(pending);
+            self.controls("Buscando el teléfono por USB...");
+            return Ok(());
+        }
+        self.start_selection(command == SEND)
+    }
+
     fn start_selection(&mut self, send: bool) -> Result<()> {
         if !matches!(self.state, State::Idle) || self.retiring.is_some() {
             return Ok(());
@@ -86,10 +237,10 @@ impl Window {
             if !send || android.pending_since.is_some() {
                 return Ok(());
             }
-            if android.device.is_none() {
+            if android.extended && android.device.is_none() {
                 android.device = Some(VirtualDisplay::create(android.target.slot)?);
                 android.pending_since = Some(Instant::now());
-                self.controls("Adding the virtual display...");
+                self.controls("Añadiendo la pantalla virtual...");
                 return Ok(());
             }
         }
@@ -101,8 +252,12 @@ impl Window {
             operation: picker.PickSingleItemAsync()?,
             send,
         };
-        self.controls(if self.android.is_some() {
-            "Select the extended display in the Windows picker."
+        self.controls(if let Some(android) = self.android.as_ref() {
+            if android.extended {
+                "Selecciona la pantalla extendida en el selector de Windows."
+            } else {
+                "Selecciona la ventana o pantalla que quieres mostrar en Android."
+            }
         } else if send {
             "Choose a source to send to the local receiver window."
         } else {
@@ -112,6 +267,30 @@ impl Window {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if let Some(setup) = self.usb_setup.as_mut()
+            && let Some(pending) = setup.pending.as_ref()
+        {
+            match pending.try_recv() {
+                Ok(result) => {
+                    setup.pending = None;
+                    let (forward, target) = result?;
+                    setup.forward = Some(forward);
+                    self.android = Some(AndroidDisplay {
+                        target,
+                        device: None,
+                        pending_since: None,
+                        extended: setup.extended,
+                    });
+                    // The edit field belongs to this window. Remove the pairing code.
+                    unsafe { SetWindowTextW(setup.controls[1], w!(""))? };
+                    self.start_selection(true)?;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    return Err(Error::new(E_FAIL, "Se interrumpió la conexión USB."));
+                }
+            }
+        }
         if let Some(android) = self.android.as_mut()
             && let Some(since) = android.pending_since
         {
@@ -120,9 +299,9 @@ impl Window {
             {
                 android.pending_since = None;
                 // The button belongs to this UI thread.
-                unsafe { SetWindowTextW(self.send, w!("Select extended display"))? };
+                unsafe { SetWindowTextW(self.send, w!("Elegir pantalla"))? };
                 self.controls(
-                    "In Windows Display settings, select Extend. Then choose the added display.",
+                    "En Configuración de pantalla de Windows, selecciona Extender. Después pulsa Elegir pantalla.",
                 );
             } else if since.elapsed() >= Duration::from_secs(10) {
                 return Err(Error::new(E_FAIL, "Windows did not enumerate the display"));
@@ -164,7 +343,7 @@ impl Window {
                         send,
                     };
                     self.controls(if self.android.is_some() {
-                        "Connecting to Android over USB..."
+                        "Conectando con Android por USB..."
                     } else if send {
                         "Sending capture to the private receiver window."
                     } else {
@@ -256,6 +435,14 @@ impl Window {
             // The button belongs to this UI thread.
             let _ = unsafe { SetWindowTextW(self.send, w!("Add Android display")) };
         }
+        if let Some(setup) = self.usb_setup.as_mut() {
+            setup.pending = None;
+            setup.forward = None;
+            self.android = None;
+            unsafe {
+                let _ = SetWindowTextW(self.send, w!("Extender escritorio"));
+            }
+        }
         self.controls(status);
     }
 
@@ -293,6 +480,29 @@ impl Window {
             .android
             .as_ref()
             .is_some_and(|android| android.device.is_some());
+        if let Some(setup) = self.usb_setup.as_ref() {
+            let connecting = setup.pending.is_some();
+            let connected = setup.forward.is_some();
+            let show_send = if setup.extended {
+                connected
+            } else {
+                !connected
+            };
+            unsafe {
+                for control in setup.controls {
+                    let _ = ShowWindow(control, if connected { SW_HIDE } else { SW_SHOW });
+                    let _ = EnableWindow(control, !connecting);
+                }
+                let _ = ShowWindow(self.send, if show_send { SW_SHOW } else { SW_HIDE });
+                let _ = EnableWindow(
+                    self.start,
+                    !connected && !connecting && self.retiring.is_none(),
+                );
+                let _ = EnableWindow(self.send, idle && !connecting && !adding_display);
+                let _ = EnableWindow(self.stop, connected || connecting);
+            }
+            return;
+        }
         // Both controls are owned by this parent window and UI thread.
         unsafe {
             let _ = EnableWindow(
@@ -332,6 +542,7 @@ fn release(state: State) -> Option<JoinHandle<()>> {
 
 pub(crate) enum Mode {
     Capture,
+    AndroidSetup { extended: bool },
     AndroidUsb(android_usb::Target),
     SyntheticReceiver(u16),
     PrivateReceiver,
@@ -340,7 +551,7 @@ pub(crate) enum Mode {
 pub(crate) fn run(mode: Mode) -> Result<()> {
     let _apartment = Apartment::initialize()?;
     let receiver = match mode {
-        Mode::Capture | Mode::AndroidUsb(_) => None,
+        Mode::Capture | Mode::AndroidUsb(_) | Mode::AndroidSetup { .. } => None,
         Mode::SyntheticReceiver(port) => Some(Receiver::start(port).map_err(Error::from)?),
         Mode::PrivateReceiver => Some(Receiver::from_pipe().map_err(Error::from)?),
     };
@@ -364,6 +575,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             target,
             device: None,
             pending_since: None,
+            extended: true,
         });
         // The controls and window are owned by this UI thread.
         unsafe {
@@ -375,6 +587,27 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             SetWindowTextW(window.send, w!("Add Android display"))?;
         }
         window.controls("Start the USB receiver on Android, then add a display.");
+    } else if let Mode::AndroidSetup { extended } = mode {
+        window.usb_setup = Some(UsbSetup::create(window.hwnd, extended)?);
+        unsafe {
+            let _ = ShowWindow(window.preview, SW_HIDE);
+            SetWindowTextW(window.hwnd, w!("Zenden · Android por USB"))?;
+            SetWindowTextW(
+                window.start,
+                if extended {
+                    w!("Añadir pantalla")
+                } else {
+                    w!("Compartir con USB")
+                },
+            )?;
+            SetWindowTextW(window.stop, w!("Detener"))?;
+            SetWindowTextW(window.send, w!("Extender escritorio"))?;
+        }
+        window.controls(if extended {
+            "El modo extendido requiere que el controlador de prueba ya esté preparado en Windows."
+        } else {
+            "En Android, pulsa Iniciar por USB. Escribe aquí el código que muestra el teléfono."
+        });
     } else {
         window.controls("Ready. Choose a window or display to begin.");
     }
@@ -393,13 +626,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             }
             if message.hwnd == window.hwnd {
                 let result = match message.message {
-                    COMMAND if matches!(message.wParam.0, START | SEND) && receiver.is_none() => {
-                        window.start_selection(message.wParam.0 == SEND)
-                    }
-                    COMMAND if message.wParam.0 == STOP && receiver.is_none() => {
-                        window.stop("Capture stopped.");
-                        Ok(())
-                    }
+                    COMMAND if receiver.is_none() => window.command(message.wParam.0),
                     WM_TIMER if message.wParam.0 == TIMER => {
                         if let Some(receiver) = &receiver {
                             let update = receiver.poll();
@@ -428,6 +655,10 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                     }
                 };
                 if let Err(error) = result {
+                    if window.usb_setup.is_some() {
+                        window.stop(&error.message());
+                        continue;
+                    }
                     let reason = if window.android.is_some() {
                         "Android USB session ended. Check the driver, USB forward and pairing code."
                     } else if error.code() == windows::Win32::Foundation::E_INVALIDARG {
@@ -601,6 +832,7 @@ fn create_window() -> Result<Window> {
             retiring: None,
             last_paint_ms: None,
             android: None,
+            usb_setup: None,
         })
     }
 }

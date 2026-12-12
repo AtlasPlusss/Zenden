@@ -16,7 +16,7 @@ cargo build --locked --release
 
 ## Interactive capture check
 
-1. Run `cargo run --locked` and open a test window with non-sensitive content.
+1. Run `cargo run --locked -- --capture` and open a test window with non-sensitive content.
 2. Click **Select and start** and cancel the picker. Confirm the app returns to an
    idle state. Open the picker again and select the test window.
 3. Change the test window content. Confirm the capture indicator is visible and
@@ -91,7 +91,7 @@ the same decoding and validation without opening the desktop window.
 
 ## Private live receiver
 
-1. Run `cargo run --locked` on Windows and open a benign test window.
+1. Run `cargo run --locked -- --capture` on Windows and open a benign test window.
 2. Click **Send to local window**, choose that test window, and confirm the
    separate **Zenden Private Receiver** shows its changing content.
 3. Close the receiver while the test window is static. Confirm the capture window

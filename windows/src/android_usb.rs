@@ -16,18 +16,23 @@ pub(crate) struct Target {
 
 impl Target {
     pub(crate) fn from_environment(port: &str, slot: &str) -> Result<Self> {
-        let invalid = || {
-            Error::new(
-                E_INVALIDARG,
-                "Enter the forwarded port and Android pairing code",
-            )
-        };
         let port = port
             .parse::<u16>()
             .ok()
             .filter(|&port| port > 0)
-            .ok_or_else(invalid)?;
-        let code = std::env::var("ZENDEN_ANDROID_CODE").map_err(|_| invalid())?;
+            .ok_or_else(|| Error::new(E_INVALIDARG, "Invalid USB port"))?;
+        let code = std::env::var("ZENDEN_ANDROID_CODE")
+            .map_err(|_| Error::new(E_INVALIDARG, "Missing Android pairing code"))?;
+        Self::new(port, slot.trim(), &code)
+    }
+
+    pub(crate) fn new(port: u16, slot: &str, code: &str) -> Result<Self> {
+        let invalid = || {
+            Error::new(
+                E_INVALIDARG,
+                "Escribe los 32 caracteres del código de Android.",
+            )
+        };
         let code = code.trim().as_bytes();
         if code.len() != 32 || !code.iter().all(u8::is_ascii_hexdigit) {
             return Err(invalid());

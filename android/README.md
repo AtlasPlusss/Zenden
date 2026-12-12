@@ -10,41 +10,27 @@ repository root on Windows, build it with:
 
 ## Use one Android device as a Windows display over USB
 
-Use a Windows x64 test machine with the signed IddCx sample package staged.
-The [IddCx lab](../docs/IDDCX-LAB.md#exercise-the-package-in-the-windows-guest)
-covers test signing and staging the INF. The app creates the software device
-when you click **Add Android display**.
+1. Install the APK on Android. Connect by USB, enable USB debugging and accept
+   the phone's prompt for this PC. Open Zenden and tap **Iniciar por USB**.
+2. Open `zenden.exe`, enter the code shown on Android and click **Compartir
+   con USB**. Select an existing window or display in the Windows picker.
+   Zenden finds ADB from the Android SDK or the Windows application path.
+3. For an independent display, click **Extender escritorio** and approve the
+   Windows administrator prompt. In the elevated Zenden window, enter the code
+   and click **Añadir pantalla**. Use **Extend** in Windows Display settings,
+   then click **Elegir pantalla** in Zenden and select the added monitor.
+4. Click **Detener** in either app to end the session. In extended mode, Windows
+   removes that session's virtual device.
 
-1. Connect the Android device by USB, enable USB debugging and accept the
-   phone's prompt for this PC. Run `adb devices` and note the serial shown as
-   `device`. Replace `<serial>` in the commands below.
-2. Install the APK. Open Zenden on Android and tap **Iniciar por USB**.
+Extended mode requires a test Windows target that accepts the IddCx driver's
+test signature. A handoff EXE built with `ZENDEN_TEST_DRIVER` stages the embedded
+package when you click **Añadir pantalla**. The environment variable points to
+the signed driver folder with the sample's license. See the [IddCx lab](../docs/IDDCX-LAB.md#prepare-a-signed-test-package)
+for the driver setup on the test target.
 
-   ```powershell
-   adb -s <serial> install -r android/app/build/outputs/apk/debug/app-debug.apk
-   ```
-
-3. Build the Windows application. In an elevated PowerShell on the Windows test
-   target, run the launcher and enter the 32-character code shown on Android.
-
-   ```powershell
-   cargo build --release --locked --manifest-path windows/Cargo.toml
-   .\windows\tools\Start-AndroidDisplay.ps1 -DeviceSerial <serial>
-   ```
-
-4. Click **Add Android display**. Select **Extend** in Windows Display settings.
-   Click **Select extended display** in Zenden and pick the new monitor. Move a
-   window to the added display and look for it on Android.
-5. Click **Stop** in Zenden to end capture and remove the virtual display.
-   Closing the sender closes the ADB forward. **Detener** closes reception on
-   Android.
-
-To add a second Android device, repeat these steps with its own serial and code.
-Run its Windows launcher with `-DisplaySlot 2` and pick the second added monitor.
-Each sender owns one virtual display and a private ADB forward. The preview uses
-the existing 448 × 256 H.264 canvas. The [wire contract](../docs/PROTOCOL.md#android-usb-preview)
-defines pairing and frame limits. Both builds passed. Interactive acceptance is
-pending.
+For a second device, open another Zenden window and use **Pantalla 2**. With
+multiple Android devices attached, enter the desired device's serial in each
+window. The preview uses a 448 × 256 H.264 canvas. See the [wire contract](../docs/PROTOCOL.md#android-usb-preview).
 
 ## Play the Windows test sequence in the emulator
 

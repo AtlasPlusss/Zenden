@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod android_adb;
+#[cfg(windows)]
 mod android_usb;
 #[cfg(windows)]
 mod capture;
@@ -26,7 +28,11 @@ mod virtual_display;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
-        [] => desktop::run(desktop::Mode::Capture),
+        [] => desktop::run(desktop::Mode::AndroidSetup { extended: false }),
+        [mode] if mode == "--android-extend" => {
+            desktop::run(desktop::Mode::AndroidSetup { extended: true })
+        }
+        [mode] if mode == "--capture" => desktop::run(desktop::Mode::Capture),
         [mode] if mode == "--receive-local-pipe" => desktop::run(desktop::Mode::PrivateReceiver),
         [mode, port, slot] if mode == "--android-usb" => {
             android_usb::Target::from_environment(port, slot)
