@@ -123,5 +123,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   staged outside the repository. Driver installation and topology measurements
   remain pending in the guest.
 
+## Live capture smoke test — TASK-009
+
+- Master Agent used the primary worktree on `test/task-009-live-window-capture`
+  from `develop` at `05cf8a7` after PR #8.
+- The test owns its synthetic window and verifies live capture, decoded H.264
+  pixels and the source-closure notification. The scope covers test code and
+  validation records. Virtual display acceptance remains in TASK-011 and TASK-012.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

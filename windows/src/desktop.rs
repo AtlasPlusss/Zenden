@@ -29,6 +29,9 @@ const SEND: usize = 104;
 const COMMAND: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 
+#[cfg(test)]
+mod capture_test;
+
 thread_local! {
     // There is one preview control on the UI thread. Only owned, reduced images reach it.
     static PREVIEW: RefCell<Option<(Image, Option<Instant>)>> = const { RefCell::new(None) };
