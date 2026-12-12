@@ -46,7 +46,13 @@ the first capture dependency and defines frame ownership, cancellation and the
 diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
 session and bounded metadata slot. `src/preview.rs` owns a throttled staging copy
 and produces small, owned BGRA images. `src/desktop.rs` owns the picker, controls
-and local preview painting. This path stays independent of the codec and network.
+and preview painting. The live worker consumes the newest reduced image, shares
+the native H.264 transform code with the synthetic diagnostic and returns an owned
+decoded image. The two handoff slots each keep at most one pending image. The
+encoder, decoder and their COM runtime stay on the worker thread. Resizing
+invalidates old outputs using a generation check. Stop cancels the queue and
+retires the worker before another capture session can start. The experiment runs
+within the process.
 
 ## Acceptance proposal
 

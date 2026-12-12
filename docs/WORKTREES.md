@@ -75,5 +75,11 @@ tracked files. The only secondary worktree was created for QA and safely removed
   based on `develop` at `f8ccf38`. Scope covered capture readback, desktop painting
   and companion validation documentation. The change is integrated into local `develop`.
 
+## Decoded live preview — TASK-007
+
+- Master Agent worked on `feature/task-007-live-codec-preview` in the primary
+  worktree, based on `develop` at `f16f31e`. Scope covered the local codec worker,
+  shared native codec code and preview instrumentation.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

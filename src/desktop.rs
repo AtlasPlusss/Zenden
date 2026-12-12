@@ -1,6 +1,9 @@
 use crate::capture::{Capture, CaptureUpdate};
+use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::thread::JoinHandle;
+use std::time::Instant;
 use windows::Graphics::Capture::{
     GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
 };
@@ -25,13 +28,14 @@ const TIMER: usize = 1;
 
 thread_local! {
     // There is one preview control on the UI thread. Only owned, reduced images reach it.
-    static PREVIEW: RefCell<Option<Image>> = const { RefCell::new(None) };
+    static PREVIEW: RefCell<Option<(Image, Option<Instant>)>> = const { RefCell::new(None) };
+    static PAINT_AGE_MS: Cell<Option<u128>> = const { Cell::new(None) };
 }
 
 enum State {
     Idle,
     Selecting(IAsyncOperation<GraphicsCaptureItem>),
-    Active(Capture),
+    Active { capture: Capture, codec: Worker },
 }
 
 struct Window {
@@ -39,13 +43,16 @@ struct Window {
     start: HWND,
     stop: HWND,
     status: HWND,
+    metrics: HWND,
     preview: HWND,
     state: State,
+    retiring: Option<JoinHandle<()>>,
+    last_paint_ms: Option<u128>,
 }
 
 impl Window {
     fn start_selection(&mut self) -> Result<()> {
-        if !matches!(self.state, State::Idle) {
+        if !matches!(self.state, State::Idle) || self.retiring.is_some() {
             return Ok(());
         }
         if !GraphicsCaptureSession::IsSupported()? {
@@ -62,6 +69,12 @@ impl Window {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if self.retiring.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(worker) = self.retiring.take() {
+                let _ = worker.join();
+            }
+            self.update_controls();
+        }
         match &self.state {
             State::Idle => {}
             State::Selecting(operation) => match operation.Status()? {
@@ -78,52 +91,82 @@ impl Window {
                         Err(error) => return Err(error),
                     };
                     self.status("Starting capture...");
-                    self.state = State::Active(Capture::start(item)?);
-                    self.controls("Capturing. Waiting for the first frame...");
-                }
-            },
-            State::Active(capture) => match capture.update()? {
-                CaptureUpdate::Busy => {}
-                CaptureUpdate::SourceClosed => self.stop("The selected source closed."),
-                CaptureUpdate::Active {
-                    sample,
-                    replacements,
-                    preview,
-                    clear_preview,
-                } => {
-                    if preview.is_some() || clear_preview {
-                        self.show_preview(preview);
-                    }
-                    let Some(sample) = sample else { return Ok(()) };
-                    let seconds = sample.elapsed_ticks as f64 / 10_000_000.0;
-                    let fps = if seconds > 0.0 {
-                        (sample.sequence - 1) as f64 / seconds
-                    } else {
-                        0.0
+                    let capture = Capture::start(item)?;
+                    self.state = State::Active {
+                        capture,
+                        codec: Worker::start()?,
                     };
-                    self.status(&format!(
-                        "Capturing · {} × {} px\r\n{} frames · {:.1} average FPS · {} samples replaced\r\nLatest sample age: {} ms",
-                        sample.size.Width,
-                        sample.size.Height,
-                        sample.sequence,
-                        fps,
-                        replacements,
-                        sample.arrived.elapsed().as_millis(),
-                    ));
+                    self.controls("Capturing. Waiting for the first decoded frame...");
                 }
             },
+            State::Active { capture, codec } => {
+                match capture.update()? {
+                    CaptureUpdate::Busy => return Ok(()),
+                    CaptureUpdate::SourceClosed => {
+                        self.stop("The selected source closed.");
+                        return Ok(());
+                    }
+                    CaptureUpdate::Active {
+                        sample,
+                        replacements,
+                        preview,
+                        clear_preview,
+                    } => {
+                        if clear_preview {
+                            codec.invalidate()?;
+                            self.show_preview(None);
+                            self.last_paint_ms = None;
+                        }
+                        if let Some(frame) = preview {
+                            codec.offer(frame)?;
+                        }
+                        if let Some(sample) = sample {
+                            let seconds = sample.elapsed_ticks as f64 / 10_000_000.0;
+                            let fps = if seconds > 0.0 {
+                                (sample.sequence - 1) as f64 / seconds
+                            } else {
+                                0.0
+                            };
+                            self.status(&format!(
+                                "Capturing · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
+                                sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
+                            ));
+                        }
+                    }
+                }
+                let (decoded, replaced) = codec.take()?;
+                if let Some(frame) = decoded {
+                    self.show_preview(Some(frame));
+                }
+                if let Some(age) = PAINT_AGE_MS.with(Cell::take) {
+                    self.last_paint_ms = Some(age);
+                }
+                let age = self
+                    .last_paint_ms
+                    .map_or_else(|| "waiting".to_owned(), |ms| format!("{ms} ms"));
+                self.set_metrics(&format!(
+                    "H.264 · capture to paint: {age} · {replaced} queue replacements"
+                ));
+            }
         }
         Ok(())
     }
 
     fn stop(&mut self, status: &str) {
         self.show_preview(None);
-        release(std::mem::replace(&mut self.state, State::Idle));
+        self.last_paint_ms = None;
+        self.set_metrics("");
+        if let Some(worker) = release(std::mem::replace(&mut self.state, State::Idle)) {
+            self.retiring = Some(worker);
+        }
         self.controls(status);
     }
 
-    fn show_preview(&self, image: Option<Image>) {
-        PREVIEW.with(|current| current.replace(image));
+    fn show_preview(&self, image: Option<(Image, Instant)>) {
+        if image.is_none() {
+            PAINT_AGE_MS.with(|age| age.set(None));
+        }
+        PREVIEW.with(|current| current.replace(image.map(|(image, time)| (image, Some(time)))));
         // This child HWND belongs to the UI thread. The next paint draws its owned image.
         let _ = unsafe { InvalidateRect(Some(self.preview), None, false) };
     }
@@ -133,12 +176,21 @@ impl Window {
         let _ = unsafe { SetWindowTextW(self.status, &HSTRING::from(text)) };
     }
 
+    fn set_metrics(&self, text: &str) {
+        // This child control belongs to the UI thread.
+        let _ = unsafe { SetWindowTextW(self.metrics, &HSTRING::from(text)) };
+    }
+
     fn controls(&self, status: &str) {
         self.status(status);
+        self.update_controls();
+    }
+
+    fn update_controls(&self) {
         let idle = matches!(self.state, State::Idle);
         // Both controls are owned by this parent window and UI thread.
         unsafe {
-            let _ = EnableWindow(self.start, idle);
+            let _ = EnableWindow(self.start, idle && self.retiring.is_none());
             let _ = EnableWindow(self.stop, !idle);
         }
     }
@@ -151,9 +203,18 @@ impl Drop for Window {
     }
 }
 
-fn release(state: State) {
-    if let State::Selecting(operation) = state {
-        let _ = operation.Cancel();
+fn release(state: State) -> Option<JoinHandle<()>> {
+    match state {
+        State::Idle => None,
+        State::Selecting(operation) => {
+            let _ = operation.Cancel();
+            None
+        }
+        State::Active { capture, codec } => {
+            let worker = codec.stop();
+            drop(capture);
+            worker
+        }
     }
 }
 
@@ -163,7 +224,7 @@ pub(crate) fn run() -> Result<()> {
     window.controls("Ready. Choose a window or display to begin.");
     // The message buffer is initialized, and the HWND is owned by this thread.
     unsafe {
-        if SetTimer(Some(window.hwnd), TIMER, 125, None) == 0 {
+        if SetTimer(Some(window.hwnd), TIMER, 33, None) == 0 {
             return Err(Error::from_thread());
         }
         let _ = ShowWindow(window.hwnd, SW_SHOW);
@@ -258,7 +319,7 @@ fn create_window() -> Result<Window> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             490,
-            448,
+            474,
             None,
             None,
             Some(instance),
@@ -320,13 +381,30 @@ fn create_window() -> Result<Window> {
             Some(instance),
             None,
         )?;
+        let metrics = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_VISIBLE | WS_CHILD,
+            18,
+            409,
+            448,
+            22,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )?;
         Ok(Window {
             hwnd,
             start,
             stop,
             status,
+            metrics,
             preview,
             state: State::Idle,
+            retiring: None,
+            last_paint_ms: None,
         })
     }
 }
@@ -348,8 +426,8 @@ extern "system" fn preview_proc(
         if GetClientRect(hwnd, &mut client).is_ok() {
             FillRect(dc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
             PREVIEW.with(|current| {
-                let current = current.borrow();
-                let Some(image) = current.as_ref() else {
+                let mut current = current.borrow_mut();
+                let Some((image, captured)) = current.as_mut() else {
                     return;
                 };
                 let width = image.width as i32;
@@ -366,7 +444,7 @@ extern "system" fn preview_proc(
                     },
                     ..Default::default()
                 };
-                StretchDIBits(
+                let rows = StretchDIBits(
                     dc,
                     (client.right - width) / 2,
                     (client.bottom - height) / 2,
@@ -381,6 +459,11 @@ extern "system" fn preview_proc(
                     DIB_RGB_COLORS,
                     SRCCOPY,
                 );
+                if rows > 0
+                    && let Some(start) = captured.take()
+                {
+                    PAINT_AGE_MS.with(|age| age.set(Some(start.elapsed().as_millis())));
+                }
             });
         }
         let _ = EndPaint(hwnd, &paint);
