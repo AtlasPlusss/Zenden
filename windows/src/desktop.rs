@@ -1,14 +1,16 @@
+use crate::android_usb;
 use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
+use crate::virtual_display::VirtualDisplay;
 use std::cell::{Cell, RefCell};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{
     GraphicsCaptureItem, GraphicsCapturePicker, GraphicsCaptureSession,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, S_OK, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, COLOR_WINDOW, DIB_RGB_COLORS,
     EndPaint, FillRect, GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SRCCOPY,
@@ -51,6 +53,12 @@ enum State {
     },
 }
 
+struct AndroidDisplay {
+    target: android_usb::Target,
+    device: Option<VirtualDisplay>,
+    pending_since: Option<Instant>,
+}
+
 struct Window {
     hwnd: HWND,
     start: HWND,
@@ -62,6 +70,7 @@ struct Window {
     state: State,
     retiring: Option<JoinHandle<()>>,
     last_paint_ms: Option<u128>,
+    android: Option<AndroidDisplay>,
 }
 
 impl Window {
@@ -73,6 +82,17 @@ impl Window {
             self.controls("Screen capture is unavailable on this system.");
             return Ok(());
         }
+        if let Some(android) = self.android.as_mut() {
+            if !send || android.pending_since.is_some() {
+                return Ok(());
+            }
+            if android.device.is_none() {
+                android.device = Some(VirtualDisplay::create(android.target.slot)?);
+                android.pending_since = Some(Instant::now());
+                self.controls("Adding the virtual display...");
+                return Ok(());
+            }
+        }
         let picker = GraphicsCapturePicker::new()?;
         let initializer = picker.cast::<IInitializeWithWindow>()?;
         // The top-level HWND belongs to this STA and stays alive while the picker runs.
@@ -81,7 +101,9 @@ impl Window {
             operation: picker.PickSingleItemAsync()?,
             send,
         };
-        self.controls(if send {
+        self.controls(if self.android.is_some() {
+            "Select the extended display in the Windows picker."
+        } else if send {
             "Choose a source to send to the local receiver window."
         } else {
             "Choose a window or display in the Windows picker."
@@ -90,6 +112,22 @@ impl Window {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if let Some(android) = self.android.as_mut()
+            && let Some(since) = android.pending_since
+        {
+            if let Some(device) = android.device.as_ref()
+                && device.ready()?
+            {
+                android.pending_since = None;
+                // The button belongs to this UI thread.
+                unsafe { SetWindowTextW(self.send, w!("Select extended display"))? };
+                self.controls(
+                    "In Windows Display settings, select Extend. Then choose the added display.",
+                );
+            } else if since.elapsed() >= Duration::from_secs(10) {
+                return Err(Error::new(E_FAIL, "Windows did not enumerate the display"));
+            }
+        }
         if self.retiring.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(worker) = self.retiring.take() {
                 let _ = worker.join();
@@ -116,14 +154,18 @@ impl Window {
                     let capture = Capture::start(item)?;
                     self.state = State::Active {
                         capture,
-                        codec: if send {
+                        codec: if let Some(android) = self.android.as_ref() {
+                            Worker::start_android(android.target)?
+                        } else if send {
                             Worker::start_child()?
                         } else {
                             Worker::start()?
                         },
                         send,
                     };
-                    self.controls(if send {
+                    self.controls(if self.android.is_some() {
+                        "Connecting to Android over USB..."
+                    } else if send {
                         "Sending capture to the private receiver window."
                     } else {
                         "Capturing. Waiting for the first decoded frame..."
@@ -168,7 +210,7 @@ impl Window {
                             };
                             self.status(&format!(
                                 "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
-                                if *send { "Sending to local receiver" } else { "Capturing" },
+                                if self.android.is_some() { "Capturing for Android USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
                                 sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
                             ));
                         }
@@ -176,9 +218,12 @@ impl Window {
                 }
                 let (decoded, replaced) = codec.take()?;
                 if *send {
-                    self.set_metrics(&format!(
-                        "Private H.264 pipe · {replaced} queue replacements"
-                    ));
+                    let transport = if self.android.is_some() {
+                        "Android USB"
+                    } else {
+                        "Private H.264 pipe"
+                    };
+                    self.set_metrics(&format!("{transport} · {replaced} queue replacements"));
                     return Ok(());
                 }
                 if let Some(frame) = decoded {
@@ -204,6 +249,12 @@ impl Window {
         self.set_metrics("");
         if let Some(worker) = release(std::mem::replace(&mut self.state, State::Idle)) {
             self.retiring = Some(worker);
+        }
+        if let Some(android) = self.android.as_mut() {
+            android.device = None;
+            android.pending_since = None;
+            // The button belongs to this UI thread.
+            let _ = unsafe { SetWindowTextW(self.send, w!("Add Android display")) };
         }
         self.controls(status);
     }
@@ -234,11 +285,25 @@ impl Window {
 
     fn update_controls(&self) {
         let idle = matches!(self.state, State::Idle);
+        let adding_display = self
+            .android
+            .as_ref()
+            .is_some_and(|android| android.pending_since.is_some());
+        let has_display = self
+            .android
+            .as_ref()
+            .is_some_and(|android| android.device.is_some());
         // Both controls are owned by this parent window and UI thread.
         unsafe {
-            let _ = EnableWindow(self.start, idle && self.retiring.is_none());
-            let _ = EnableWindow(self.send, idle && self.retiring.is_none());
-            let _ = EnableWindow(self.stop, !idle);
+            let _ = EnableWindow(
+                self.start,
+                idle && self.retiring.is_none() && self.android.is_none(),
+            );
+            let _ = EnableWindow(
+                self.send,
+                idle && self.retiring.is_none() && !adding_display,
+            );
+            let _ = EnableWindow(self.stop, !idle || has_display);
         }
     }
 }
@@ -267,6 +332,7 @@ fn release(state: State) -> Option<JoinHandle<()>> {
 
 pub(crate) enum Mode {
     Capture,
+    AndroidUsb(android_usb::Target),
     SyntheticReceiver(u16),
     PrivateReceiver,
 }
@@ -274,7 +340,7 @@ pub(crate) enum Mode {
 pub(crate) fn run(mode: Mode) -> Result<()> {
     let _apartment = Apartment::initialize()?;
     let receiver = match mode {
-        Mode::Capture => None,
+        Mode::Capture | Mode::AndroidUsb(_) => None,
         Mode::SyntheticReceiver(port) => Some(Receiver::start(port).map_err(Error::from)?),
         Mode::PrivateReceiver => Some(Receiver::from_pipe().map_err(Error::from)?),
     };
@@ -293,6 +359,22 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             SetWindowTextW(window.hwnd, title)?;
         }
         window.status(&receiver.waiting);
+    } else if let Mode::AndroidUsb(target) = mode {
+        window.android = Some(AndroidDisplay {
+            target,
+            device: None,
+            pending_since: None,
+        });
+        // The controls and window are owned by this UI thread.
+        unsafe {
+            let _ = ShowWindow(window.start, SW_HIDE);
+            SetWindowTextW(
+                window.hwnd,
+                &HSTRING::from(format!("Zenden Android USB · Display {}", target.slot)),
+            )?;
+            SetWindowTextW(window.send, w!("Add Android display"))?;
+        }
+        window.controls("Start the USB receiver on Android, then add a display.");
     } else {
         window.controls("Ready. Choose a window or display to begin.");
     }
@@ -346,7 +428,9 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                     }
                 };
                 if let Err(error) = result {
-                    let reason = if error.code() == windows::Win32::Foundation::E_INVALIDARG {
+                    let reason = if window.android.is_some() {
+                        "Android USB session ended. Check the driver, USB forward and pairing code."
+                    } else if error.code() == windows::Win32::Foundation::E_INVALIDARG {
                         "Unsupported source size or capture configuration."
                     } else {
                         "Could not start or continue capture. Try selecting the source again."
@@ -516,6 +600,7 @@ fn create_window() -> Result<Window> {
             state: State::Idle,
             retiring: None,
             last_paint_ms: None,
+            android: None,
         })
     }
 }

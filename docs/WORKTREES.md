@@ -131,5 +131,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   pixels and the source-closure notification. The scope covers test code and
   validation records. Virtual display acceptance remains in TASK-011 and TASK-012.
 
+## Windows and Android USB preview — TASK-015
+
+- Master Agent used the primary worktree on `feature/task-015-android-extended-display`
+  from `develop` at `8dca50f`.
+- Scope covers the Windows test display lifecycle, explicit source selection, ADB
+  USB pairing and live Kotlin playback. Both platform builds passed. The owner
+  will run the interactive acceptance.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

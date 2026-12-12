@@ -1,0 +1,111 @@
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
+};
+use windows::core::{Error, Result};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    port: u16,
+    key: [u8; 16],
+    pub(crate) slot: u8,
+}
+
+impl Target {
+    pub(crate) fn from_environment(port: &str, slot: &str) -> Result<Self> {
+        let invalid = || {
+            Error::new(
+                E_INVALIDARG,
+                "Enter the forwarded port and Android pairing code",
+            )
+        };
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port > 0)
+            .ok_or_else(invalid)?;
+        let code = std::env::var("ZENDEN_ANDROID_CODE").map_err(|_| invalid())?;
+        let code = code.trim().as_bytes();
+        if code.len() != 32 || !code.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalid());
+        }
+        let mut key = [0; 16];
+        for (byte, pair) in key.iter_mut().zip(code.chunks_exact(2)) {
+            let pair = std::str::from_utf8(pair).map_err(|_| invalid())?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| invalid())?;
+        }
+        let slot = match slot {
+            "1" => 1,
+            "2" => 2,
+            _ => {
+                return Err(Error::new(
+                    E_INVALIDARG,
+                    "The Android display slot must be 1 or 2",
+                ));
+            }
+        };
+        Ok(Self { port, key, slot })
+    }
+
+    pub(crate) fn connect(self) -> Result<TcpStream> {
+        let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        let timeout = Duration::from_secs(2);
+        let mut stream = TcpStream::connect_timeout(&endpoint, timeout)?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+
+        let mut hello = [0; 36];
+        hello[..4].copy_from_slice(b"ZDA1");
+        // Only the filled nonce buffer is passed to the system RNG.
+        unsafe { BCryptGenRandom(None, &mut hello[4..], BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
+        stream.write_all(&hello)?;
+        let mut response = [0; 64];
+        stream.read_exact(&mut response)?;
+        let mut nonces = [0; 64];
+        nonces[..32].copy_from_slice(&hello[4..]);
+        nonces[32..].copy_from_slice(&response[..32]);
+        let proof = self.proof(b"receiver", &nonces)?;
+        if response[32..]
+            .iter()
+            .zip(proof)
+            .fold(0, |diff, (a, b)| diff | (a ^ b))
+            != 0
+        {
+            return Err(Error::new(
+                E_ACCESSDENIED,
+                "The Android pairing code did not match",
+            ));
+        }
+        stream.write_all(&self.proof(b"sender", &nonces)?)?;
+        let mut ready = [0; 1];
+        stream.read_exact(&mut ready)?;
+        if ready != [1] {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "Android rejected the USB session",
+            )
+            .into());
+        }
+        Ok(stream)
+    }
+
+    fn proof(self, role: &[u8], nonces: &[u8; 64]) -> Result<[u8; 32]> {
+        let input = [role, nonces].concat();
+        let mut proof = [0; 32];
+        // The CNG pseudo-handle selects HMAC-SHA256 and needs no explicit close.
+        unsafe {
+            BCryptHash(
+                BCRYPT_HMAC_SHA256_ALG_HANDLE,
+                Some(&self.key),
+                &input,
+                &mut proof,
+            )
+            .ok()?
+        };
+        Ok(proof)
+    }
+}

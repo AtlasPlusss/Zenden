@@ -70,6 +70,11 @@ within the process.
 The [Kotlin diagnostic receiver](../android/README.md) consumes the same synthetic
 H.264 access units on the Android emulator through an ADB loopback forward. It
 validates decoder interoperability while virtual display creation stays on Windows.
+The [USB preview](../android/README.md#use-one-android-device-as-a-windows-display-over-usb)
+uses the same encoder and Kotlin decoder for live content. Each sender owns
+one staged IddCx software device and one ADB forward. Device handles from
+slots 1 and 2 are separate, and Windows' picker requires explicit capture
+selection. This preview is built for owner acceptance on Windows and Android.
 
 ## Acceptance proposal
 

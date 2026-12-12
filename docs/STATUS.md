@@ -117,3 +117,8 @@ An opt-in Windows test captured the contents of its own live window and verified
 the decoded H.264 color and source-closure event on the development PC. The test
 exercises the in-process video path. The private receiver's picker and Stop and
 the virtual monitor still need end-to-end validation. See [live capture testing](TESTING.md#private-live-receiver).
+The owner prioritized building the Windows and Android preview and will run
+interactive acceptance. TASK-015 adds handle-owned Windows test displays in two
+slots and an Android receiver for authenticated live USB video. Windows Release and
+Android Debug built. Driver loading, actual desktop extension and USB video
+have yet to be exercised together. See the [USB setup](../android/README.md#use-one-android-device-as-a-windows-display-over-usb).
