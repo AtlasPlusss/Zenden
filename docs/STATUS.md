@@ -105,3 +105,9 @@ the Windows sender over ADB, displayed the color pattern, recovered after a shor
 disconnect and responded to Stop. All 14 Rust tests, strict Clippy and the release
 build passed from `windows/`. The mobile test validates decoding while virtual
 display creation remains a Windows milestone.
+TASK-011 restored the pinned Windows SDK and WDK and built the Microsoft IddCx
+sample as x64 Release using a temporary toolset overlay. The unsigned driver and
+catalog were generated successfully. The topology comparison passed with the
+native baseline and simulated extension and rejected cloning, overlap and failed
+restoration fixtures. Signing, installation and real extension remain pending in
+an isolated Windows target. See [the lab](IDDCX-LAB.md).
