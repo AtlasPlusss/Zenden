@@ -1,4 +1,5 @@
-use super::{Apartment, Capture, CaptureUpdate, Worker};
+use super::{Apartment, Capture, CaptureUpdate, State, Worker, release};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
@@ -8,23 +9,70 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, Result, factory, w};
+use windows::core::{Error, PCWSTR, Result, factory, w};
 
 const FIXTURE_BGR: [u8; 3] = [40, 135, 210];
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and a D3D11 capture device"]
-fn captures_and_decodes_an_owned_test_window() -> Result<()> {
+fn streams_an_owned_window_to_the_private_receiver() -> Result<()> {
+    let executable = std::env::var_os("ZENDEN_TEST_RECEIVER")
+        .expect("set ZENDEN_TEST_RECEIVER to the built zenden.exe");
     let _apartment = Apartment::initialize()?;
     let fixture = FixtureWindow::open()?;
-    let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-    // The test passes only the HWND it just created, containing a solid paint color.
-    let item = unsafe { factory.CreateForWindow(fixture.0) }?;
-    let capture = Capture::start(item)?;
-    let codec = Worker::start()?;
+    for close_receiver in [true, false] {
+        let capture = capture_test_window(fixture.0)?;
+        let codec = Worker::start_child_from(Path::new(&executable))?;
+        let child_id = codec.child_id().expect("private receiver process");
+        let receiver_window = wait_for_receiver_window(child_id);
+        let receiver_capture = capture_test_window(receiver_window)?;
+        verify_receiver_paint(&capture, &codec, &receiver_capture)?;
+        drop(receiver_capture);
+        if close_receiver {
+            // This HWND was matched against our own receiver child's PID.
+            unsafe { PostMessageW(Some(receiver_window), WM_CLOSE, WPARAM(0), LPARAM(0))? };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !codec.child_closed()? {
+                wait_for_next_frame(deadline, "receiver did not exit after closing its window");
+            }
+        }
+        let worker = release(State::Active {
+            capture,
+            codec,
+            send: true,
+        })
+        .expect("codec thread");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // This is the same release path used when pressing Stop in the sender.
+        while !worker.is_finished() || unsafe { IsWindow(Some(receiver_window)).as_bool() } {
+            wait_for_next_frame(
+                deadline,
+                "receiver or codec thread survived session release",
+            );
+        }
+        worker.join().expect("codec thread failed");
+    }
+
+    let capture = capture_test_window(fixture.0)?;
+    drop(fixture);
     let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(capture.update()?, CaptureUpdate::SourceClosed) {
+        wait_for_next_frame(deadline, "capture did not report closing the source");
+    }
+    Ok(())
+}
+
+fn capture_test_window(window: HWND) -> Result<Capture> {
+    // Callers supply only the solid-color fixture and its verified receiver.
+    let item = unsafe {
+        factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)
+    }?;
+    Capture::start(item)
+}
+
+fn verify_receiver_paint(capture: &Capture, codec: &Worker, receiver: &Capture) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        pump_messages();
         if let CaptureUpdate::Active {
             preview: Some(frame),
             ..
@@ -32,7 +80,12 @@ fn captures_and_decodes_an_owned_test_window() -> Result<()> {
         {
             codec.offer(frame)?;
         }
-        if let Some((image, _)) = codec.take()?.0 {
+        codec.take()?;
+        if let CaptureUpdate::Active {
+            preview: Some((image, _)),
+            ..
+        } = receiver.update()?
+        {
             let center = (image.width * (image.height / 2) + image.width / 2) * 4;
             let color = &image.pixels[center..center + 3];
             if color
@@ -40,29 +93,41 @@ fn captures_and_decodes_an_owned_test_window() -> Result<()> {
                 .zip(FIXTURE_BGR)
                 .all(|(&actual, expected)| actual.abs_diff(expected) <= 12)
             {
-                break;
+                return Ok(());
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "did not decode the fixture color"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+        wait_for_next_frame(deadline, "private receiver did not paint the fixture color");
     }
-    drop(fixture);
+}
+
+fn wait_for_receiver_window(child_id: u32) -> HWND {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        pump_messages();
-        if matches!(capture.update()?, CaptureUpdate::SourceClosed) {
-            break;
+        let mut previous = None;
+        // Search top-level receiver windows and accept only the exact child process.
+        unsafe {
+            while let Ok(window) = FindWindowExW(
+                None,
+                previous,
+                PCWSTR::null(),
+                w!("Zenden Private Receiver"),
+            ) {
+                let mut owner = 0;
+                GetWindowThreadProcessId(window, Some(&mut owner));
+                if owner == child_id && IsWindowVisible(window).as_bool() {
+                    return window;
+                }
+                previous = Some(window);
+            }
         }
-        assert!(
-            Instant::now() < deadline,
-            "capture did not report closing the source"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+        wait_for_next_frame(deadline, "private receiver window did not appear");
     }
-    Ok(())
+}
+
+fn wait_for_next_frame(deadline: Instant, failure: &str) {
+    assert!(Instant::now() < deadline, "{failure}");
+    pump_messages();
+    std::thread::sleep(Duration::from_millis(10));
 }
 
 struct FixtureWindow(HWND);

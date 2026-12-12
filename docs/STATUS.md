@@ -113,7 +113,8 @@ restoration fixtures. The pinned sample announces three monitors by default.
 The one-monitor lab variant built successfully, and the package helper signed
 its DLL and catalog and exported the public test certificate. Installation and
 real extension remain pending in an isolated Windows target. See [the lab](IDDCX-LAB.md).
-An opt-in Windows test captured the contents of its own live window and verified
-the decoded H.264 color and source-closure event on the development PC. The test
-exercises the in-process video path. The private receiver's picker and Stop and
-the virtual monitor still need end-to-end validation. See [live capture testing](TESTING.md#private-live-receiver).
+An opt-in Windows test captured its own live window and matched the H.264 color
+painted by the separate private receiver on the development PC. Closing the
+receiver, starting another session, releasing it from the sender and closing
+the source all passed. The system picker and the virtual monitor still need
+interactive acceptance. See [live capture testing](TESTING.md#private-live-receiver).

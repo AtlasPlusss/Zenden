@@ -131,5 +131,13 @@ tracked files. The only secondary worktree was created for QA and safely removed
   pixels and the source-closure notification. The scope covers test code and
   validation records. Virtual display acceptance remains in TASK-011 and TASK-012.
 
+## Private receiver smoke test — TASK-009
+
+- Master Agent used the primary worktree on `test/task-009-private-receiver-capture`
+  from `develop` at `8dca50f` after PR #9.
+- The live capture test now checks paint output from the real child receiver
+  and tests close, restart and release. The source and receiver are test-owned
+  windows. Virtual display validation remains in TASK-011 and TASK-012.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.
