@@ -4,7 +4,7 @@ Foundation checks: inspect Git state/history/remote refs/worktrees, verify Rust 
 check tracked Markdown links and whitespace, review instructions against the mandate,
 and verify clean develop after integration. Record actual outcomes in STATUS.md.
 
-Run these checks on Windows x64 for the capture diagnostic:
+Run the Windows commands in this document from `windows/`. For the capture diagnostic:
 
 ```text
 cargo fmt --all -- --check
@@ -101,6 +101,13 @@ the same decoding and validation without opening the desktop window.
 
 The automated pipe tests cover actual Media Foundation encode/decode through an
 anonymous pipe, clean EOF and rejection of oversized or incomplete records.
+
+## Android emulator receiver
+
+Build and lint from the repository root with
+`android\gradlew.bat -p android assembleDebug lintDebug`. Follow the
+[Android receiver guide](../android/README.md) to install and play the Windows
+sequence over ADB. The Windows host and mobile diagnostics stay separate projects.
 
 Native toolchain checks must distinguish tools absent from PATH from tools not installed.
 Use a temporary isolated hello-world build if useful to verify the linker; it does not

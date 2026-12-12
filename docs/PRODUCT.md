@@ -31,6 +31,7 @@ Microsoft's Indirect Display Driver model and IddCx are candidates for this work
 Compare the existing Rust app's capture path with frames delivered directly by an
 indirect display driver. Review WDK requirements, installation and signing, rollback,
 lifecycle and supported Windows versions before choosing an implementation. The
-Rust desktop app remains the approved first development target. A mobile app,
-driver implementation and production transport require their own decisions.
+Rust desktop app remains the first development target. The approved
+[Android receiver](../android/README.md) validates decoding. Driver implementation
+and production transport require their own decisions.
 See [Microsoft's indirect display driver overview](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/indirect-display-driver-model-overview).

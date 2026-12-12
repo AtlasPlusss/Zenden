@@ -28,9 +28,9 @@ Screen streaming is the delivery mechanism. Prioritize Windows host development 
 validate it independently with desktop diagnostic receivers or simulated clients.
 Reverse streaming remains a future possibility.
 
-No Android application, Kotlin code, mobile modules, Android dependencies, branches,
-worktrees or Android agents without explicit authorization. Future Kotlin knowledge
-may inform language-neutral contracts, but must not add speculative infrastructure.
+The owner approved an initial Kotlin Android receiver in this repository and emulator
+testing. Keep Windows host development first and the Android app scoped to receiver
+validation. Further mobile features require the corresponding product decision.
 Audio, remote control in either direction, file transfer, Internet connectivity,
 external servers, cloud, accounts, payments, recording and full cross-platform support
 are unconfirmed. Do not implement them by assumption.
@@ -68,8 +68,9 @@ UI, platform integration, configuration and diagnostics as responsibilities; do 
 automatically create a crate for each domain. Prefer the simplest testable modular
 design; no speculative microservices, generic layers or premature optimization.
 
-Current tracked layout: Cargo.toml and Cargo.lock, src/ for the capture diagnostic,
-root discovery AGENTS.md, README.md, .gitignore and docs/AGENTS.md
+Current tracked layout: `windows/` contains the Rust host, its Cargo manifest and
+Windows tools. `android/` contains the Kotlin receiver and Gradle wrapper. Shared
+instructions and plans stay at the root and in `docs/`: AGENTS.md, README.md, .gitignore and docs/AGENTS.md
 (rules), ARCHITECTURE.md (proposals/contracts), ROADMAP.md (phases), TASKS.md (backlog),
 STATUS.md (audit and limitations), WORKTREES.md (ownership/lifecycle), TESTING.md
 (validation). Create PROTOCOL.md, SECURITY.md, decisions/ ADRs and agent-reports/ only
@@ -139,7 +140,8 @@ without verifying ownership and consequences.
 
 Create specialized agents dynamically only for useful bounded tasks whose coordination
 cost is justified. Available roles include Rust core, capture, media, networking, UI,
-platform, security, QA, performance, DevOps and documentation. Android stays disabled.
+platform, security, QA, performance, DevOps and documentation. Android work is
+limited to the approved Kotlin receiver and emulator validation.
 An agent is a specialization; a branch/worktree is a task. Use actual available official
 subagent tools; verify CLI configuration/permissions before using alternatives. Never
 invent started sessions, APIs, commands, inter-agent communication or results. If direct
@@ -246,7 +248,9 @@ stages, not only a final hardening phase.
 
 ## Validation and completion
 
-See TESTING.md. Every agent validates actual changes. When a Cargo project exists use,
+See TESTING.md. Run Windows Cargo commands from `windows/` or pass
+`--manifest-path windows/Cargo.toml`. Validate Kotlin changes with the Android Gradle
+wrapper. When working on Windows use,
 as appropriate: cargo fmt --all -- --check; cargo check --workspace;
 cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace;
 cargo build --release. Adapt to target/features/native prerequisites; do not blindly
@@ -279,7 +283,8 @@ Supersede approved decisions explicitly instead of silently replacing them.
 
 Roadmap phases: audit/foundations -> architecture/contracts -> capture -> media ->
 transport/diagnostic receiver -> desktop UI -> security/stability -> measured performance/
-distribution. Adapt to verified progress; mobile remains inactive. Central docs must
+distribution. Adapt to verified progress. The Android receiver stays a diagnostic
+until a further mobile milestone is approved. Central docs must
 track real changes; no duplicate or empty bureaucracy.
 
 At significant cycle completion report in Spanish: general status, actual changes,

@@ -18,7 +18,7 @@ receive a moved window, even when the PC has just one physical display.
 
 ## Order of work
 
-1. **Record the Windows baseline.** Run `powershell -NoProfile -File tools/Get-DisplayBaseline.ps1`
+1. **Record the Windows baseline.** Run `powershell -NoProfile -File windows/tools/Get-DisplayBaseline.ps1`
    in the interactive Windows session. Record screen count and rectangles, GPU
    drivers and available IddCx build artifacts before a driver test.
 2. **Prove one virtual display in an isolated Windows test target.** Evaluate the
@@ -35,9 +35,10 @@ receive a moved window, even when the PC has just one physical display.
    display-to-receiver mapping and resource limits. Move different windows to each
    display, verify the two receiver outputs, then disconnect either display while
    the other continues. Compare GPU, memory, CPU and latency against the first run.
-5. **Connect physical mobile receivers after host validation.** Choose the mobile
-   receiver and authenticated, encrypted transport after the PC can route two
-   displays safely. The PC milestones can be tested without mobile code.
+5. **Connect physical mobile receivers after host validation.** The approved
+   [Kotlin emulator diagnostic](../android/README.md) can validate decoding now.
+   Use an authenticated, encrypted device transport after the PC can route two
+   displays safely. The Windows milestones can be tested without mobile code.
 
 ## Initial machine findings
 
