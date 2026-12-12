@@ -7,6 +7,10 @@ Run `cargo run --locked` on Windows. Choose **Select and start**, then pick a wi
 or display in the Windows selector. Use **Stop** to end the session. See the
 [validation guide](docs/TESTING.md) for an interactive check with a test window.
 
+Choose **Send to local window** to open a separate receiver for the source you
+select. Zenden sends that preview through a private child-process pipe. Close the
+receiver or press **Stop** in the capture window to end the session.
+
 Run `cargo run --locked --bin zenden-loopback` to send and verify 30 generated
 BGRA8 frames over a TCP connection on this machine. See the [loopback format](docs/PROTOCOL.md).
 

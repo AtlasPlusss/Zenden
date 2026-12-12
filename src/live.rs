@@ -1,18 +1,13 @@
-use crate::codec::{Codec, Settings, convert_bgra, failure};
+use crate::codec::{Codec, StreamEncoder, convert_bgra, failure};
 use crate::preview::{HEIGHT, Image, WIDTH};
+use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use windows::core::{Error, Result};
 
-const SETTINGS: Settings = Settings {
-    width: WIDTH,
-    height: HEIGHT,
-    fps: 8,
-    bitrate: 900_000,
-    low_latency: true,
-};
 const MAX_TIMESTAMPS: usize = 16;
 
 type Frame = (Image, Instant);
@@ -32,27 +27,60 @@ type Mailbox = (Mutex<Queue>, Condvar);
 pub(crate) struct Worker {
     mailbox: Arc<Mailbox>,
     thread: Option<JoinHandle<()>>,
+    child: Option<Mutex<Child>>,
 }
 
 impl Worker {
     pub(crate) fn start() -> Result<Self> {
+        Self::spawn(None, None)
+    }
+
+    pub(crate) fn start_child() -> Result<Self> {
+        // The explicitly requested receiver is our own executable and gets the
+        // private read endpoint as stdin. The parent retains the sole write end.
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--receive-local-pipe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let Some(writer) = child.stdin.take() else {
+            let _ = child.kill();
+            return Err(failure("Could not open the private receiver pipe"));
+        };
+        Self::spawn(Some(writer), Some(child))
+    }
+
+    fn spawn(writer: Option<ChildStdin>, mut child: Option<Child>) -> Result<Self> {
         let mailbox = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let worker = Arc::clone(&mailbox);
-        let thread = thread::Builder::new()
+        let thread = match thread::Builder::new()
             .name("zenden-codec".into())
             .spawn(move || {
-                if let Err(error) = encode_loop(&worker)
+                let result = match writer {
+                    Some(writer) => encode_pipe(&worker, writer),
+                    None => encode_loop(&worker),
+                };
+                if let Err(error) = result
                     && let Ok(mut queue) = worker.0.lock()
                 {
                     queue.input = None;
                     queue.output = None;
                     queue.error = Some(error);
                 }
-            })
-            .map_err(Error::from)?;
+            }) {
+            Ok(thread) => thread,
+            Err(error) => {
+                if let Some(child) = child.as_mut() {
+                    let _ = child.kill();
+                }
+                return Err(error.into());
+            }
+        };
         Ok(Self {
             mailbox,
             thread: Some(thread),
+            child: child.map(Mutex::new),
         })
     }
 
@@ -84,6 +112,17 @@ impl Worker {
         Ok((queue.output.take(), queue.replaced))
     }
 
+    pub(crate) fn child_closed(&self) -> Result<bool> {
+        match &self.child {
+            Some(child) => Ok(child
+                .lock()
+                .map_err(|_| failure("Receiver process state failed"))?
+                .try_wait()?
+                .is_some()),
+            None => Ok(false),
+        }
+    }
+
     pub(crate) fn invalidate(&self) -> Result<()> {
         let mut queue = self
             .mailbox
@@ -101,13 +140,23 @@ impl Worker {
         self.thread.take()
     }
 
-    fn cancel(&self) {
+    fn cancel(&mut self) {
         if let Ok(mut queue) = self.mailbox.0.lock() {
             queue.stopped = true;
             queue.input = None;
             queue.output = None;
         }
         self.mailbox.1.notify_one();
+        if let Some(child) = self.child.take() {
+            let mut child = child
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                // Cancel only the owned preview child. Closing its read end also
+                // releases a worker blocked writing to a full pipe.
+                let _ = child.kill();
+            }
+        }
     }
 }
 
@@ -123,25 +172,7 @@ fn encode_loop(mailbox: &Mailbox) -> Result<()> {
     let mut nv12 = vec![0; WIDTH * HEIGHT * 3 / 2];
     let mut pending = VecDeque::with_capacity(MAX_TIMESTAMPS);
     let mut timestamp = 0i64;
-    loop {
-        let ((image, captured), generation) = {
-            let queue = mailbox
-                .0
-                .lock()
-                .map_err(|_| failure("Codec queue failed"))?;
-            let mut queue = mailbox
-                .1
-                .wait_while(queue, |queue| !queue.stopped && queue.input.is_none())
-                .map_err(|_| failure("Codec queue failed"))?;
-            if queue.stopped {
-                return Ok(());
-            }
-            let frame = queue
-                .input
-                .take()
-                .ok_or_else(|| failure("Codec queue has no input"))?;
-            (frame, queue.generation)
-        };
+    while let Some(((image, captured), generation)) = next_frame(mailbox)? {
         letterbox(&image, &mut canvas);
         convert_bgra::<WIDTH, HEIGHT>(&canvas, &mut nv12);
         if pending.len() == MAX_TIMESTAMPS {
@@ -169,6 +200,38 @@ fn encode_loop(mailbox: &Mailbox) -> Result<()> {
         })?;
         timestamp += SETTINGS.ticks();
     }
+    Ok(())
+}
+
+fn encode_pipe(mailbox: &Mailbox, mut writer: ChildStdin) -> Result<()> {
+    let mut encoder = StreamEncoder::new(SETTINGS)?;
+    let mut canvas = vec![0; WIDTH * HEIGHT * 4];
+    let mut nv12 = vec![0; WIDTH * HEIGHT * 3 / 2];
+    let mut sequence = 0;
+    while let Some(((image, _), _)) = next_frame(mailbox)? {
+        letterbox(&image, &mut canvas);
+        convert_bgra::<WIDTH, HEIGHT>(&canvas, &mut nv12);
+        let unit = encoder.push(&nv12, private_pipe::timestamp(sequence)?, MAX_FRAME)?;
+        private_pipe::write_frame(&mut writer, sequence, &unit)?;
+        sequence += 1;
+    }
+    Ok(())
+}
+
+fn next_frame(mailbox: &Mailbox) -> Result<Option<(Frame, u64)>> {
+    let queue = mailbox
+        .0
+        .lock()
+        .map_err(|_| failure("Codec queue failed"))?;
+    let mut queue = mailbox
+        .1
+        .wait_while(queue, |queue| !queue.stopped && queue.input.is_none())
+        .map_err(|_| failure("Codec queue failed"))?;
+    if queue.stopped {
+        return Ok(None);
+    }
+    let generation = queue.generation;
+    Ok(queue.input.take().map(|frame| (frame, generation)))
 }
 
 fn letterbox(image: &Image, canvas: &mut [u8]) {

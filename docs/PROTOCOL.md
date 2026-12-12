@@ -46,3 +46,22 @@ It keeps only the most recent decoded image for painting and discards an interru
 session before accepting a new one. The desktop capture path does not send data on
 this connection. The loopback framing has no peer authentication and is limited to
 the synthetic diagnostic. [Microsoft H.264 decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder)
+
+## Private live receiver pipe
+
+When the user chooses **Send to local window** and confirms a source in the Windows
+picker, Zenden launches another instance of its own executable. Windows passes the
+read endpoint to the child as standard input. The capture process owns the write
+endpoint. This mode has no socket, listening port or discoverable pipe name.
+See [Windows anonymous pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations).
+
+The frame envelope uses bytes 0–3 for ASCII `ZDP1`, bytes 4–11 for an unsigned
+big-endian sequence number and bytes 12–15 for the unsigned big-endian payload
+length. The payload is one low-latency H.264 Baseline access unit for a 448 × 256
+canvas, up to 256 KiB. Sequence numbers start at zero and determine presentation
+times at eight nominal frames per second. Each receiver negotiates a new decoder.
+The input queue holds one latest frame and the receiver holds one latest image.
+
+EOF closes the receiver, and an incomplete or invalid record ends the session.
+Stop cancels the queue and ends the owned child so a pipe write cannot strand the
+codec thread. Closing the child ends sender capture even when the source is static.

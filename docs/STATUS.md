@@ -92,5 +92,12 @@ TASK-008 split the synthetic H.264 sender and receiver across two processes. A
 Windows smoke test terminated the first sender during transfer, saw the receiver
 return to listening, and verified all 24 frames from a new sender. The receiver
 listens only on IPv4 loopback. See the [independent receiver checks](TESTING.md#independent-synthetic-receiver).
+TASK-009 adds an explicit private local receiver for live capture. The parent
+sends H.264 over an inherited anonymous pipe and stops capture when the child
+closes. The synthetic loopback diagnostic remains a separate mode. See the
+[private receiver check](TESTING.md#private-live-receiver).
+Strict Clippy, 14 tests and the release build passed. The separate release
+receiver decoded a synthetic frame from inherited standard input and exited
+on EOF. Live source selection and closing either window remain interactive checks.
 Present critical dependency/architecture trade-offs before selecting them; no push,
 official tag, release, mobile work or main integration is authorized.
