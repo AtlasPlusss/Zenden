@@ -102,6 +102,18 @@ the same decoding and validation without opening the desktop window.
 The automated pipe tests cover actual Media Foundation encode/decode through an
 anonymous pipe, clean EOF and rejection of oversized or incomplete records.
 
+From an interactive Windows desktop, run the opt-in live video test:
+
+```powershell
+cargo test --locked --manifest-path windows/Cargo.toml --bin zenden captures_and_decodes_an_owned_test_window -- --ignored
+```
+
+The test paints a solid color in its own temporary window, matches the decoded
+color after Windows Graphics Capture and Media Foundation H.264, and verifies
+that capture reports source closure after the window is destroyed. It uses only
+the HWND created by the test. The steps above exercise the system picker, private
+receiver process and Stop control.
+
 ## Android emulator receiver
 
 Build and lint from the repository root with
