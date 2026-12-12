@@ -10,6 +10,10 @@ a diagnostic receiver. After validating one display, validate two distinct displ
 and disconnect either without interrupting the other. Evaluate the mobile receiver
 and authenticated device transport after the Windows display design is understood.
 
+Follow the [Windows host work plan](WINDOWS-HOST-PLAN.md) for the order of work,
+which diagnostics to reuse, the test-machine baseline and acceptance checks for
+one or two additional displays. Host work takes priority over mobile development.
+
 | Phase | Outcome | Prerequisites |
 | --- | --- | --- |
 | 0 | Audited environment, Gitflow and operational documentation | Empty repository inspection |

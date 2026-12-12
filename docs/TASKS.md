@@ -1,5 +1,17 @@
 # Task register
 
+## Current PC priorities
+
+| Task | Status | Acceptance |
+| --- | --- | --- |
+| TASK-010 · Record the Windows display baseline | VALIDATED | Read-only inventory reports current screens and the availability of IddCx development artifacts. |
+| TASK-011 · Prove one Windows virtual display | PLANNED | Build and validate in an isolated target with a matching WDK. Windows shows an independent display, a window can move onto it and clean removal restores the original topology. |
+| TASK-012 · Send one virtual display to a desktop receiver | BLOCKED on TASK-011 | Capture and decode a window on the additional display with the existing video path or a verified IddCx frame source. Verify text, timing and Stop. |
+| TASK-013 · Route two extended displays independently | BLOCKED on TASK-012 | Two displays show different applications in separate desktop receivers. Closing either receiver leaves the other active. |
+
+The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
+toolchain assessment, reuse decisions and acceptance checks. Mobile stays deferred.
+
 ## TASK-001 — Establish audited repository foundations
 
 - Priority: P1; complexity: medium; impact: project-wide; risk: low (documentation/Git only).
