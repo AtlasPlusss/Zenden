@@ -56,6 +56,15 @@
 - Product codec and H.264 distribution terms remain open. Evaluate varied desktop
   content and capture-to-display behavior before choosing that codec.
 
+## TASK-006 — Display the captured source locally
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW for interactive acceptance.
+  Branch `feature/task-006-local-capture-preview`, primary worktree.
+- Reuse the system picker and display bounded BGRA previews in the desktop app.
+  Exercise aspect ratio, staging copy and stale-frame invalidation in tests.
+- The [interactive check](TESTING.md#interactive-capture-check) covers live picker,
+  content changes, resize, Stop and source closure.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

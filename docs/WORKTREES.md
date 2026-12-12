@@ -69,4 +69,11 @@ tracked files. The only secondary worktree was created for QA and safely removed
   Media Foundation feature flags and relevant project records.
 - Release round trip and automated checks passed. Integrated into local `develop`.
 
-No specialized agents or secondary worktrees are active.
+## Local preview — TASK-006
+
+- Master Agent used the primary worktree on `feature/task-006-local-capture-preview`,
+  based on `develop` at `f8ccf38`. Scope covered capture readback, desktop painting
+  and companion validation documentation. The change is integrated into local `develop`.
+
+No specialized agents or task-owned secondary worktrees are active. An Orca-managed
+detached worktree was observed and left untouched.

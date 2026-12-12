@@ -4,6 +4,8 @@
 mod capture;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod preview;
 
 #[cfg(windows)]
 fn main() {

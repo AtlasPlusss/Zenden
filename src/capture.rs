@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use crate::preview::{Image, Readback};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Instant;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
@@ -66,9 +67,20 @@ impl Samples {
 }
 
 pub(crate) enum CaptureUpdate {
-    Waiting,
+    Busy,
     SourceClosed,
-    Sample(FrameSample, u64),
+    Active {
+        sample: Option<FrameSample>,
+        replacements: u64,
+        preview: Option<Image>,
+        clear_preview: bool,
+    },
+}
+
+struct CaptureState {
+    samples: Samples,
+    preview: Readback,
+    clear_preview: bool,
 }
 
 pub(crate) struct Capture {
@@ -78,7 +90,7 @@ pub(crate) struct Capture {
     session: GraphicsCaptureSession,
     frame_token: Option<i64>,
     closed_token: Option<i64>,
-    samples: Arc<Mutex<Samples>>,
+    state: Arc<Mutex<CaptureState>>,
 }
 
 impl Capture {
@@ -86,6 +98,7 @@ impl Capture {
         let size = item.Size()?;
         validate_size(size)?;
         let (device, surface_device) = create_device()?;
+        let preview = Readback::new(device.clone(), size)?;
         let worker_device = AgileReference::new(&surface_device)?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &surface_device,
@@ -100,7 +113,11 @@ impl Capture {
                 return Err(error);
             }
         };
-        let samples = Arc::new(Mutex::new(Samples::new(size)));
+        let state = Arc::new(Mutex::new(CaptureState {
+            samples: Samples::new(size),
+            preview,
+            clear_preview: false,
+        }));
         let mut capture = Self {
             device,
             item,
@@ -108,29 +125,30 @@ impl Capture {
             session,
             frame_token: None,
             closed_token: None,
-            samples,
+            state,
         };
 
-        let samples = Arc::clone(&capture.samples);
+        let state = Arc::clone(&capture.state);
         capture.closed_token =
             Some(capture.item.Closed(&TypedEventHandler::new(move |_, _| {
-                if let Ok(mut samples) = samples.lock() {
-                    samples.source_closed = true;
+                if let Ok(mut state) = state.lock() {
+                    state.samples.source_closed = true;
                 }
                 Ok(())
             }))?);
 
-        let samples = Arc::clone(&capture.samples);
+        let state = Arc::clone(&capture.state);
         capture.frame_token =
             Some(capture.pool.FrameArrived(&TypedEventHandler::<
                 Direct3D11CaptureFramePool,
                 IInspectable,
             >::new(move |pool, _| {
-                let mut samples = samples.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
+                let mut state = state.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
+                let samples = &state.samples;
                 if !samples.stopping && !samples.source_closed && samples.failure.is_none() {
                     let pool = pool.ok()?;
-                    if let Err(error) = receive_frame(pool, &worker_device, &mut samples) {
-                        samples.failure = Some(error);
+                    if let Err(error) = receive_frame(pool, &worker_device, &mut state) {
+                        state.samples.failure = Some(error);
                     }
                 }
                 Ok(())
@@ -142,19 +160,22 @@ impl Capture {
     pub(crate) fn update(&self) -> Result<CaptureUpdate> {
         // This COM device is owned by the same UI thread that created it.
         unsafe { self.device.GetDeviceRemovedReason()? };
-        let mut samples = self
-            .samples
-            .lock()
-            .map_err(|_| Error::from_hresult(E_FAIL))?;
-        if samples.source_closed {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::WouldBlock) => return Ok(CaptureUpdate::Busy),
+            Err(TryLockError::Poisoned(_)) => return Err(Error::from_hresult(E_FAIL)),
+        };
+        if state.samples.source_closed {
             return Ok(CaptureUpdate::SourceClosed);
         }
-        if let Some(error) = samples.failure.take() {
+        if let Some(error) = state.samples.failure.take() {
             return Err(error);
         }
-        Ok(match samples.latest.take() {
-            Some(sample) => CaptureUpdate::Sample(sample, samples.replacements),
-            None => CaptureUpdate::Waiting,
+        Ok(CaptureUpdate::Active {
+            sample: state.samples.latest.take(),
+            replacements: state.samples.replacements,
+            preview: state.preview.poll()?,
+            clear_preview: std::mem::take(&mut state.clear_preview),
         })
     }
 }
@@ -163,9 +184,9 @@ impl Drop for Capture {
     fn drop(&mut self) {
         // Wait for an in-flight callback and invalidate this session before closing.
         // Release the lock before calling the event APIs, which may wait on callbacks.
-        if let Ok(mut samples) = self.samples.lock() {
-            samples.stopping = true;
-            samples.latest = None;
+        if let Ok(mut state) = self.state.lock() {
+            state.samples.stopping = true;
+            state.samples.latest = None;
         }
         if let Some(token) = self.frame_token.take() {
             let _ = self.pool.RemoveFrameArrived(token);
@@ -181,7 +202,7 @@ impl Drop for Capture {
 fn receive_frame(
     pool: &Direct3D11CaptureFramePool,
     device: &AgileReference<IDirect3DDevice>,
-    samples: &mut Samples,
+    state: &mut CaptureState,
 ) -> Result<()> {
     let arrived = Instant::now();
     let frame = match pool.TryGetNextFrame() {
@@ -190,18 +211,26 @@ fn receive_frame(
         Err(error) if error.code() == S_OK => return Ok(()),
         Err(error) => return Err(error),
     };
-    let size = frame.ContentSize();
-    let timestamp = frame.SystemRelativeTime();
+    let result: Result<Option<SizeInt32>> = (|| {
+        let size = frame.ContentSize()?;
+        validate_size(size)?;
+        if size != state.samples.size {
+            return Ok(Some(size));
+        }
+        state.preview.offer(&frame)?;
+        state
+            .samples
+            .publish(frame.SystemRelativeTime()?.Duration, arrived);
+        Ok(None)
+    })();
     frame.Close()?;
-    let size = size?;
-    validate_size(size)?;
-    if size.Width != samples.size.Width || size.Height != samples.size.Height {
+    if let Some(size) = result? {
         pool.Recreate(&device.resolve()?, FORMAT, BUFFER_COUNT, size)?;
-        samples.latest = None;
-        samples.size = size;
-        return Ok(());
+        state.samples.latest = None;
+        state.samples.size = size;
+        state.preview.resize(size);
+        state.clear_preview = true;
     }
-    samples.publish(timestamp?.Duration, arrived);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 # Initial architecture assessment
 
 The owner approved the Windows x64 MVP and the native capture diagnostic.
-The current implementation covers local capture metadata, a separate synthetic
+The current implementation covers local capture metadata and preview, a separate synthetic
 sender-to-receiver test and a same-process native H.264 experiment. See the
 [loopback contract](PROTOCOL.md) and [codec results](TESTING.md#native-codec-experiment).
 Codec, transport and receiver technology choices remain open.
@@ -44,7 +44,9 @@ The [desktop evaluation](DESKTOP-EVALUATION.md) compares the current candidates 
 records prerequisite checks. [ADR-001](decisions/ADR-001-windows-capture.md) defines
 the first capture dependency and defines frame ownership, cancellation and the
 diagnostic acceptance checks. `src/capture.rs` owns the Direct3D device, frame pool,
-session and bounded metadata slot. `src/desktop.rs` owns the picker and controls.
+session and bounded metadata slot. `src/preview.rs` owns a throttled staging copy
+and produces small, owned BGRA images. `src/desktop.rs` owns the picker, controls
+and local preview painting. This path stays independent of the codec and network.
 
 ## Acceptance proposal
 

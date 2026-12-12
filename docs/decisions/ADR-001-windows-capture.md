@@ -3,6 +3,9 @@
 Status **ACCEPTED**, 2026-12-11. The owner approved the Windows x64 MVP and
 the native dependency for TASK-003.
 
+This record describes the initial metadata diagnostic. TASK-006 subsequently
+added a bounded, local [preview](../TESTING.md#interactive-capture-check).
+
 ## Decision
 
 Use the [`windows` crate](https://github.com/microsoft/windows-rs) for Windows Graphics
