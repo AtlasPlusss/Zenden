@@ -113,16 +113,18 @@ restoration fixtures. The pinned sample announces three monitors by default.
 The one-monitor lab variant built successfully, and the package helper signed
 its DLL and catalog and exported the public test certificate. Installation and
 real extension remain pending in an isolated Windows target. See [the lab](IDDCX-LAB.md).
-An opt-in Windows test captured the contents of its own live window and verified
-the decoded H.264 color and source-closure event on the development PC. The test
-exercises the in-process video path. The private receiver's picker and Stop and
-the virtual monitor still need end-to-end validation. See [live capture testing](TESTING.md#private-live-receiver).
+An opt-in Windows test captured its own live window and matched the H.264 color
+painted by the separate private receiver on the development PC. Closing the
+receiver, starting another session, releasing it from the sender and closing
+the source all passed. See [live capture testing](TESTING.md#private-live-receiver).
+
 The owner prioritized building the Windows and Android preview and will run
 interactive acceptance. TASK-015 adds handle-owned Windows test displays in two
 slots and an Android receiver for authenticated live USB video. Windows Release and
-Android Debug built. Driver loading, actual desktop extension and USB video
-have yet to be exercised together. See the [USB setup](../android/README.md#use-one-android-device-as-a-windows-display-over-usb).
+Android Debug built. See the [USB setup](../android/README.md#use-one-android-device-as-a-windows-display-over-usb).
 The Windows EXE now provides USB device detection and pairing in its own
 window. Sharing an existing source uses the Windows picker. Extended mode
 prompts for elevation and supports staging an embedded test driver when
-Windows accepts its signature.
+Windows accepts its signature. The owner reported that the preview works.
+Virtual display creation, removal and simultaneous two-device use still need
+scenario-specific results.

@@ -4,6 +4,7 @@ use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -55,7 +56,11 @@ impl Worker {
     pub(crate) fn start_child() -> Result<Self> {
         // The explicitly requested receiver is our own executable and gets the
         // private read endpoint as stdin. The parent retains the sole write end.
-        let mut child = Command::new(std::env::current_exe()?)
+        Self::start_child_from(&std::env::current_exe()?)
+    }
+
+    pub(crate) fn start_child_from(executable: &Path) -> Result<Self> {
+        let mut child = Command::new(executable)
             .arg("--receive-local-pipe")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -69,6 +74,11 @@ impl Worker {
             move |mailbox| encode_pipe(mailbox, writer, None),
             Some(child),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn child_id(&self) -> Option<u32> {
+        Some(self.child.as_ref()?.lock().ok()?.id())
     }
 
     fn spawn(
