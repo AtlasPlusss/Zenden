@@ -30,6 +30,37 @@ The UI reports average capture FPS, replacement count for the one-slot metadata
 queue and the age of the most recent displayed sample. These measurements do not
 describe platform drops or video delivery latency.
 
+## Native codec experiment
+
+Run `cargo run --locked --release --bin zenden-codec` on Windows x64 with Media
+Foundation installed. The binary generates 30 synthetic 1280 × 720 BGRA8 frames,
+converts them to limited-range BT.709 NV12, and uses the built-in synchronous
+H.264 Baseline encoder and decoder. It checks the negotiated dimensions, every
+presentation timestamp, and mean luma and chroma error on each decoded frame.
+The threshold is 8/255 per channel group for this synthetic pattern.
+
+One Windows 11 run on an Intel Core i5-10300H yielded these results.
+
+| Measure | Result |
+| --- | ---: |
+| Decoded frames | 30 / 30 |
+| Mean conversion time per input frame | 2.07 ms |
+| Mean encode time per input frame | 1.10 ms |
+| Mean decode time per input frame | 0.58 ms |
+| Encoded bytes and rate at nominal 30 FPS | 167,644 bytes / 1.34 Mbit/s |
+| Worst frame mean error, luma and chroma | 0.56/255 and 1.07/255 |
+
+The bitrate target is 4 Mbit/s. The measured rate describes one second of
+synthetic material at the nominal frame rate. Timers exclude pattern generation
+and pixel verification and include output allocation and polling as applicable.
+Capture, rendering and network latency require separate measurement. The codec
+test uses no explicitly configured hardware acceleration. Check Windows edition
+support and distribution terms before any packaging decision.
+
+See the [Microsoft encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder),
+[Microsoft decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder),
+and [AVC licensing program](https://www.via-la.com/licensing-programs/avc-h-264/).
+
 Native toolchain checks must distinguish tools absent from PATH from tools not installed.
 Use a temporary isolated hello-world build if useful to verify the linker; it does not
 validate Zenden. Do not capture the screen as an environment probe.

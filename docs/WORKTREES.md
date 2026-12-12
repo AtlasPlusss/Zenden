@@ -62,4 +62,11 @@ tracked files. The only secondary worktree was created for QA and safely removed
   protocol documentation and related project records.
 - Tests, strict Clippy and release run passed. Integrated into local `develop`.
 
+## Native codec experiment — TASK-005
+
+- Master Agent used the primary worktree on `feature/task-005-native-codec-diagnostic`,
+  based on `develop` at `2c6fd60`. Scope included the standalone diagnostic,
+  Media Foundation feature flags and relevant project records.
+- Release round trip and automated checks passed. Integrated into local `develop`.
+
 No specialized agents or secondary worktrees are active.

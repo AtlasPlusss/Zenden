@@ -48,11 +48,13 @@
 
 ## TASK-005 — Evaluate a native codec round trip
 
-- Priority: P1. Status: PROPOSED for owner decision. Candidate: Media Foundation
-  H.264 on synthetic input in the same process. Define output profiles and measure
-  BGRA-to-NV12 conversion, encode, decode, bitrate and frame integrity on the target.
-- Compare the measured result with requirements before selecting any product codec.
-  Codec distribution and patent terms require a separate review before packaging.
+- Priority: P1. Owner: Master Agent. Status: COMPLETED. The owner approved
+  the local Media Foundation H.264 experiment on 2026-12-12. Branch
+  `feature/task-005-native-codec-diagnostic`, primary worktree.
+- All 30 frames returned with valid timestamps, dimensions and color within the
+  synthetic test tolerance. See the [measurements](TESTING.md#native-codec-experiment).
+- Product codec and H.264 distribution terms remain open. Evaluate varied desktop
+  content and capture-to-display behavior before choosing that codec.
 
 ## Parallelism and ownership
 
