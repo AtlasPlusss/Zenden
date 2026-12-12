@@ -1,5 +1,5 @@
-use crate::android_usb;
-use crate::codec::{Codec, StreamEncoder, convert_bgra, failure};
+use crate::android_usb::{self, HD_HEIGHT, HD_MAX_FRAME, HD_SETTINGS, HD_WIDTH};
+use crate::codec::{Codec, Settings, StreamEncoder, convert_bgra, failure};
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
@@ -47,7 +47,19 @@ impl Worker {
     pub(crate) fn start_android(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
-                encode_pipe(mailbox, target.connect()?, Some(Duration::from_millis(750)))
+                let stream = target.connect()?;
+                let heartbeat = Some(Duration::from_millis(750));
+                if target.hd {
+                    encode_pipe::<HD_WIDTH, HD_HEIGHT>(
+                        mailbox,
+                        stream,
+                        HD_SETTINGS,
+                        HD_MAX_FRAME,
+                        heartbeat,
+                    )
+                } else {
+                    encode_pipe::<WIDTH, HEIGHT>(mailbox, stream, SETTINGS, MAX_FRAME, heartbeat)
+                }
             },
             None,
         )
@@ -71,7 +83,7 @@ impl Worker {
             return Err(failure("Could not open the private receiver pipe"));
         };
         Self::spawn(
-            move |mailbox| encode_pipe(mailbox, writer, None),
+            move |mailbox| encode_pipe::<WIDTH, HEIGHT>(mailbox, writer, SETTINGS, MAX_FRAME, None),
             Some(child),
         )
     }
@@ -202,7 +214,7 @@ fn encode_loop(mailbox: &Mailbox) -> Result<()> {
     let mut pending = VecDeque::with_capacity(MAX_TIMESTAMPS);
     let mut timestamp = 0i64;
     while let Input::Frame((image, captured), generation) = next_input(mailbox, None)? {
-        letterbox(&image, &mut canvas);
+        letterbox::<WIDTH, HEIGHT>(&image, &mut canvas);
         convert_bgra::<WIDTH, HEIGHT>(&canvas, &mut nv12);
         if pending.len() == MAX_TIMESTAMPS {
             return Err(failure("The live codec buffered too many frames"));
@@ -232,14 +244,16 @@ fn encode_loop(mailbox: &Mailbox) -> Result<()> {
     Ok(())
 }
 
-fn encode_pipe(
+fn encode_pipe<const W: usize, const H: usize>(
     mailbox: &Mailbox,
     mut writer: impl Write,
+    settings: Settings,
+    max_frame: usize,
     heartbeat: Option<Duration>,
 ) -> Result<()> {
-    let mut encoder = StreamEncoder::new(SETTINGS)?;
-    let mut canvas = vec![0; WIDTH * HEIGHT * 4];
-    let mut nv12 = vec![0; WIDTH * HEIGHT * 3 / 2];
+    let mut encoder = StreamEncoder::new(settings)?;
+    let mut canvas = vec![0; W * H * 4];
+    let mut nv12 = vec![0; W * H * 3 / 2];
     let mut sequence = 0;
     loop {
         let image = match next_input(mailbox, heartbeat)? {
@@ -250,10 +264,14 @@ fn encode_pipe(
             }
             Input::Stopped => return Ok(()),
         };
-        letterbox(&image, &mut canvas);
-        convert_bgra::<WIDTH, HEIGHT>(&canvas, &mut nv12);
-        let unit = encoder.push(&nv12, private_pipe::timestamp(sequence)?, MAX_FRAME)?;
-        private_pipe::write_frame(&mut writer, sequence, &unit)?;
+        letterbox::<W, H>(&image, &mut canvas);
+        convert_bgra::<W, H>(&canvas, &mut nv12);
+        let unit = encoder.push(
+            &nv12,
+            private_pipe::timestamp(sequence, settings)?,
+            max_frame,
+        )?;
+        private_pipe::write_frame(&mut writer, sequence, &unit, max_frame)?;
         sequence += 1;
     }
 }
@@ -286,12 +304,16 @@ fn next_input(mailbox: &Mailbox, timeout: Option<Duration>) -> Result<Input> {
         .map_or(Input::Idle, |frame| Input::Frame(frame, generation)))
 }
 
-fn letterbox(image: &Image, canvas: &mut [u8]) {
+fn letterbox<const W: usize, const H: usize>(image: &Image, canvas: &mut [u8]) {
+    if image.width == W && image.height == H {
+        canvas.copy_from_slice(&image.pixels);
+        return;
+    }
     canvas.fill(0);
-    let x = (WIDTH - image.width) / 2;
-    let y = (HEIGHT - image.height) / 2;
+    let x = (W - image.width) / 2;
+    let y = (H - image.height) / 2;
     for (index, row) in image.pixels.chunks_exact(image.width * 4).enumerate() {
-        let offset = ((y + index) * WIDTH + x) * 4;
+        let offset = ((y + index) * W + x) * 4;
         canvas[offset..offset + row.len()].copy_from_slice(row);
     }
 }
@@ -308,6 +330,29 @@ fn to_bgra(nv12: &[u8]) -> Image {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn usb_hd_profile_round_trips_a_720p_frame() -> Result<()> {
+        use crate::codec::{StreamDecoder, convert_nv12};
+        let mut encoder = StreamEncoder::new(HD_SETTINGS)?;
+        let mut decoder = StreamDecoder::new(HD_SETTINGS)?;
+        let mut pixels = vec![0; HD_WIDTH * HD_HEIGHT * 4];
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[45, 105, 160, 255]);
+        }
+        let mut nv12 = vec![0; HD_WIDTH * HD_HEIGHT * 3 / 2];
+        convert_bgra::<HD_WIDTH, HD_HEIGHT>(&pixels, &mut nv12);
+        let unit = encoder.push(&nv12, 0, HD_MAX_FRAME)?;
+        let decoded = convert_nv12::<HD_WIDTH, HD_HEIGHT>(decoder.push(&unit, 0)?);
+        assert_eq!(decoded.len(), pixels.len());
+        assert!(
+            decoded[..3]
+                .iter()
+                .zip([45, 105, 160])
+                .all(|(&a, b)| a.abs_diff(b) < 12)
+        );
+        Ok(())
+    }
 
     #[test]
     fn worker_decodes_one_frame_without_waiting_for_another_capture() -> Result<()> {

@@ -72,8 +72,10 @@ The Android receiver listens on IPv4 loopback port 7801. A user-authorized ADB
 USB forward maps an ephemeral Windows loopback port to that listener. Windows
 connects only to that loopback port. While the debug receiver is in the foreground,
 the app creates a mode-0600 FIFO in its private cache. The Windows app checks for
-the FIFO and reads 16 bytes with `adb exec-out run-as com.zenden.receiver` over
-the user-authorized USB connection. Android supplies a random key from memory.
+the FIFO and reads up to 17 bytes with `adb exec-out run-as com.zenden.receiver` over
+the user-authorized USB connection. The first 16 bytes are an in-memory random key.
+A trailing byte with value 2 advertises HD. Legacy receivers close the FIFO
+after the key, and legacy Windows hosts read only the key.
 The FIFO stores no secret at rest. Android consumes the key after a successful
 handshake and removes the FIFO when reception stops. Manual pairing remains in
 the Android options menu for the developer launcher.
@@ -86,7 +88,12 @@ verifies it and returns the byte `1` to accept the session. The pairing code is
 the HMAC key. Both endpoints use their platform cryptographic providers. The
 transport is scoped to the ADB USB development connection.
 
-The video records use the private pipe's `ZDP1` envelope and frame settings.
+When automatic pairing advertises HD, Windows sends ZDA2 and both ends use
+the HMAC labels receiver-hd and sender-hd. ZDA1 retains the original profile and
+labels, including for manual pairing. Both use the ZDP1 envelope. The HD
+profile uses a 1280 by 720 H.264 canvas at a nominal 15 fps, targets 5 Mb/s,
+and bounds each access unit to 512 KiB. The receiver configures its decoder
+and derives presentation timestamps from the authenticated profile.
 The first access unit contains the decoder configuration. A header with payload
 length zero and the next expected sequence is an idle heartbeat. It consumes no
 sequence number and lets both sides detect a disconnected sender during a static

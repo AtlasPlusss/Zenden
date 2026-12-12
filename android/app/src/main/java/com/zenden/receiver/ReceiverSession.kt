@@ -21,6 +21,7 @@ internal class ReceiverSession(
     private val usbKey: ByteArray?,
     private val pairingCache: File?,
     private val onStatus: (String) -> Unit,
+    private val onVideoSize: (Int, Int) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
 ) : Closeable {
@@ -95,12 +96,16 @@ internal class ReceiverSession(
     private fun decode(socket: Socket, usbKey: ByteArray?, onAuthenticated: () -> Unit): Int {
         socket.soTimeout = 4_000
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-        val buffer = ByteArray(SyntheticProtocol.MAX_UNIT)
-        if (usbKey != null) {
-            AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
+        val hd = if (usbKey == null) false else {
+            val hd = AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
             onAuthenticated()
             report("Conectado por USB. En espera de vídeo.")
+            hd
         }
+        val width = if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
+        val height = if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
+        val frameMicros = if (hd) AndroidUsbProtocol.HD_FRAME_MICROS else SyntheticProtocol.FRAME_MICROS
+        val buffer = ByteArray(if (hd) AndroidUsbProtocol.HD_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
         fun readUnit(sequence: Long): Int? =
             if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer)
             else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
@@ -108,7 +113,8 @@ internal class ReceiverSession(
         var firstSize: Int
         do { firstSize = readUnit(0) ?: return 0 } while (firstSize == 0)
         val first = SyntheticProtocol.splitFirstFrame(buffer, firstSize)
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, SyntheticProtocol.WIDTH, SyntheticProtocol.HEIGHT)
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        if (hd) format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, buffer.size)
         format.setByteBuffer("csd-0", ByteBuffer.wrap(first.sps))
         format.setByteBuffer("csd-1", ByteBuffer.wrap(first.pps))
         if (usbKey != null) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -119,6 +125,7 @@ internal class ReceiverSession(
         try {
             decoder.configure(format, surface, null, 0)
             decoder.start()
+            onVideoSize(width, height)
             fun drain(waitMicros: Long): Boolean {
                 var wait = waitMicros
                 while (!stopped) {
@@ -152,7 +159,7 @@ internal class ReceiverSession(
                         target.clear()
                         if (size > target.remaining()) throw IOException("AVC frame exceeds decoder input capacity")
                         target.put(bytes, 0, size)
-                        decoder.queueInputBuffer(index, 0, size, sequence * SyntheticProtocol.FRAME_MICROS, flags)
+                        decoder.queueInputBuffer(index, 0, size, sequence * frameMicros, flags)
                         return
                     }
                     drain(0)

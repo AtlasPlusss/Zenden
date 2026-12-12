@@ -94,11 +94,19 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    #[cfg(test)]
     pub(crate) fn start(item: GraphicsCaptureItem) -> Result<Self> {
+        Self::start_with_profile(item, crate::preview::DEFAULT_PROFILE)
+    }
+
+    pub(crate) fn start_with_profile(
+        item: GraphicsCaptureItem,
+        profile: crate::preview::Profile,
+    ) -> Result<Self> {
         let size = item.Size()?;
         validate_size(size)?;
         let (device, surface_device) = create_device()?;
-        let preview = Readback::new(device.clone(), size)?;
+        let preview = Readback::new(device.clone(), size, profile)?;
         let worker_device = AgileReference::new(&surface_device)?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &surface_device,

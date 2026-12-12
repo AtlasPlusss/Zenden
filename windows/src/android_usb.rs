@@ -1,3 +1,4 @@
+use crate::{codec::Settings, preview::Profile};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -7,16 +8,38 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::core::{Error, Result};
 
+pub(crate) const HD_WIDTH: usize = 1280;
+pub(crate) const HD_HEIGHT: usize = 720;
+pub(crate) const HD_SETTINGS: Settings = Settings {
+    width: HD_WIDTH,
+    height: HD_HEIGHT,
+    fps: 15,
+    bitrate: 5_000_000,
+    low_latency: true,
+};
+pub(crate) const HD_CAPTURE: Profile = Profile {
+    width: HD_WIDTH,
+    height: HD_HEIGHT,
+    interval: Duration::from_nanos(1_000_000_000 / HD_SETTINGS.fps as u64),
+};
+pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     port: u16,
     key: [u8; 16],
     pub(crate) slot: u8,
+    pub(crate) hd: bool,
 }
 
 impl Target {
-    pub(crate) fn automatic(port: u16, slot: u8, key: [u8; 16]) -> Self {
-        Self { port, slot, key }
+    pub(crate) fn automatic(port: u16, slot: u8, (key, hd): ([u8; 16], bool)) -> Self {
+        Self {
+            port,
+            slot,
+            key,
+            hd,
+        }
     }
     pub(crate) fn from_environment(port: &str, slot: &str) -> Result<Self> {
         let port = port
@@ -55,7 +78,12 @@ impl Target {
                 ));
             }
         };
-        Ok(Self { port, key, slot })
+        Ok(Self {
+            port,
+            key,
+            slot,
+            hd: false,
+        })
     }
 
     pub(crate) fn connect(self) -> Result<TcpStream> {
@@ -67,7 +95,12 @@ impl Target {
         stream.set_write_timeout(Some(timeout))?;
 
         let mut hello = [0; 36];
-        hello[..4].copy_from_slice(b"ZDA1");
+        let (version, receiver_role, sender_role): (&[u8; 4], &[u8], &[u8]) = if self.hd {
+            (b"ZDA2", b"receiver-hd", b"sender-hd")
+        } else {
+            (b"ZDA1", b"receiver", b"sender")
+        };
+        hello[..4].copy_from_slice(version);
         // Only the filled nonce buffer is passed to the system RNG.
         unsafe { BCryptGenRandom(None, &mut hello[4..], BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
         stream.write_all(&hello)?;
@@ -76,7 +109,7 @@ impl Target {
         let mut nonces = [0; 64];
         nonces[..32].copy_from_slice(&hello[4..]);
         nonces[32..].copy_from_slice(&response[..32]);
-        let proof = self.proof(b"receiver", &nonces)?;
+        let proof = self.proof(receiver_role, &nonces)?;
         if response[32..]
             .iter()
             .zip(proof)
@@ -88,7 +121,7 @@ impl Target {
                 "The Android pairing code did not match",
             ));
         }
-        stream.write_all(&self.proof(b"sender", &nonces)?)?;
+        stream.write_all(&self.proof(sender_role, &nonces)?)?;
         let mut ready = [0; 1];
         stream.read_exact(&mut ready)?;
         if ready != [1] {

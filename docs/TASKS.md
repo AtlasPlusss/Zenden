@@ -119,6 +119,16 @@ emulator receiver is a parallel interoperability diagnostic.
   builds and plays the Windows synthetic sequence on the emulator, and shared
   documentation records how to reproduce the test.
 
+## TASK-017 — Sharpen USB playback and redesign the desktop workspace
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW. Branch
+  `fix/task-017-usb-video-quality` from `develop` at `5d4c550`.
+- Negotiate 720p automatically with the updated Android receiver and retain
+  playback with earlier builds. Test the new encoder profile and verify text
+  legibility and playback stability on a phone.
+- Apply the approved navy and cyan palette to the display map workspace.
+  Keep USB discovery, source selection, extension and stop available.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

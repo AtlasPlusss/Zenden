@@ -102,29 +102,29 @@ impl UsbSetup {
             controls: [
                 field(
                     w!("STATIC"),
-                    w!("Serie del teléfono · opcional"),
+                    w!("Serie USB (opcional)"),
                     label,
-                    28,
-                    212,
-                    278,
-                    24,
+                    760,
+                    390,
+                    190,
+                    23,
                 )?,
-                field(w!("EDIT"), w!(""), edit, 28, 240, 280, 30)?,
-                field(w!("STATIC"), w!("Pantalla"), label, 340, 212, 110, 24)?,
-                field(w!("EDIT"), w!("1"), edit, 340, 240, 110, 30)?,
-            ],
-            heading: [
-                field(w!("STATIC"), w!("Zenden"), label, 28, 20, 430, 42)?,
+                field(w!("EDIT"), w!(""), edit, 760, 416, 190, 28)?,
                 field(
                     w!("STATIC"),
-                    w!("Pantalla Android por USB"),
+                    w!("Número de pantalla"),
                     label,
-                    29,
-                    66,
-                    410,
-                    26,
+                    760,
+                    461,
+                    188,
+                    23,
                 )?,
-                field(w!("STATIC"), w!("Conexión USB"), label, 46, 118, 395, 26)?,
+                field(w!("EDIT"), w!("1"), edit, 760, 487, 62, 28)?,
+            ],
+            heading: [
+                field(w!("STATIC"), w!("Zenden"), label, 22, 24, 133, 40)?,
+                field(w!("STATIC"), w!("Pantallas"), label, 188, 23, 452, 45)?,
+                field(w!("STATIC"), w!("Android"), label, 760, 108, 190, 30)?,
             ],
             extended,
             pending: None,
@@ -263,11 +263,8 @@ impl Window {
                             crate::virtual_display::stage_embedded_package()?;
                         }
                         let forward = android_adb::Forward::open(phone)?;
-                        let target = android_usb::Target::automatic(
-                            forward.port,
-                            slot,
-                            forward.pairing_key()?,
-                        );
+                        let target =
+                            android_usb::Target::automatic(forward.port, slot, forward.pairing()?);
                         Ok((forward, target))
                     })();
                     let _ = sender.send(result);
@@ -390,7 +387,16 @@ impl Window {
                     };
                     self.status("Starting capture...");
                     let send = *send;
-                    let capture = Capture::start(item)?;
+                    let profile = if self
+                        .android
+                        .as_ref()
+                        .is_some_and(|android| android.target.hd)
+                    {
+                        android_usb::HD_CAPTURE
+                    } else {
+                        crate::preview::DEFAULT_PROFILE
+                    };
+                    let capture = Capture::start_with_profile(item, profile)?;
                     self.state = State::Active {
                         capture,
                         codec: if let Some(android) = self.android.as_ref() {
@@ -447,11 +453,18 @@ impl Window {
                             } else {
                                 0.0
                             };
-                            self.status(&format!(
+                            if self.usb_setup.is_some() {
+                                let transmitting = "Transmitiendo por USB";
+                                if window_text(self.status) != transmitting {
+                                    self.status(transmitting);
+                                }
+                            } else {
+                                self.status(&format!(
                                 "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
                                 if self.android.is_some() { "Transmitiendo por USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
                                 sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
-                            ));
+                                ));
+                            }
                         }
                     }
                 }
@@ -462,7 +475,9 @@ impl Window {
                     } else {
                         "Private H.264 pipe"
                     };
-                    self.set_metrics(&format!("{transport} · {replaced} queue replacements"));
+                    if self.usb_setup.is_none() {
+                        self.set_metrics(&format!("{transport} · {replaced} queue replacements"));
+                    }
                     return Ok(());
                 }
                 if let Some(frame) = decoded {
@@ -548,22 +563,35 @@ impl Window {
             } else {
                 !connected
             };
+            let ready = setup.ready_for.as_deref() == Some(window_text(setup.controls[1]).trim());
+            let streaming = matches!(self.state, State::Active { .. });
+            usb_theme::set_link(self.hwnd, ready || connected, streaming);
+            let quality = match self.android.as_ref() {
+                Some(android) if android.target.hd => "Calidad USB · 720p",
+                Some(_) => "Calidad USB · 448 × 256",
+                None => "",
+            };
+            self.set_metrics(quality);
             unsafe {
                 for control in setup.controls {
                     let _ = ShowWindow(control, if connected { SW_HIDE } else { SW_SHOW });
                     let _ = EnableWindow(control, !connecting);
                 }
                 let _ = ShowWindow(self.send, if show_send { SW_SHOW } else { SW_HIDE });
+                let _ = ShowWindow(self.start, if connected { SW_HIDE } else { SW_SHOW });
                 let _ = EnableWindow(
                     self.start,
-                    !connected
-                        && !connecting
-                        && setup.ready_for.as_deref()
-                            == Some(window_text(setup.controls[1]).trim())
-                        && self.retiring.is_none(),
+                    !connected && !connecting && ready && self.retiring.is_none(),
                 );
                 let _ = EnableWindow(self.send, idle && !connecting && !adding_display);
-                let _ = EnableWindow(self.stop, connected || connecting);
+                let _ = ShowWindow(
+                    self.stop,
+                    if connected || connecting {
+                        SW_SHOW
+                    } else {
+                        SW_HIDE
+                    },
+                );
             }
             return;
         }
@@ -620,7 +648,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
         Mode::SyntheticReceiver(port) => Some(Receiver::start(port).map_err(Error::from)?),
         Mode::PrivateReceiver => Some(Receiver::from_pipe().map_err(Error::from)?),
     };
-    let mut window = create_window()?;
+    let mut window = create_window(matches!(mode, Mode::AndroidSetup { .. }))?;
     if let Some(receiver) = &receiver {
         // Receiver mode has no capture controls and uses the same paint surface.
         unsafe {
@@ -656,15 +684,17 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
         let setup = UsbSetup::create(window.hwnd, extended)?;
         usb_theme::install(
             [
-                (window.start, 28, 150),
-                (window.send, 188, 160),
-                (window.stop, 358, 92),
+                (window.start, if extended { 252 } else { 299 }),
+                (window.send, 252),
+                (window.stop, 346),
             ],
             &setup.heading,
             &setup.controls,
             window.status,
             window.metrics,
+            if extended { START } else { SEND },
         );
+        usb_theme::style_caption(window.hwnd);
         window.usb_setup = Some(setup);
         unsafe {
             let _ = ShowWindow(window.preview, SW_HIDE);
@@ -674,7 +704,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                 if extended {
                     w!("Añadir pantalla")
                 } else {
-                    w!("Compartir con USB")
+                    w!("Compartir pantalla")
                 },
             )?;
             SetWindowTextW(window.stop, w!("Detener"))?;
@@ -779,7 +809,7 @@ impl Drop for Apartment {
     }
 }
 
-fn create_window() -> Result<Window> {
+fn create_window(usb_layout: bool) -> Result<Window> {
     // The class name is static and the module and child handles live on this UI thread.
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
@@ -809,11 +839,19 @@ fn create_window() -> Result<Window> {
             WINDOW_EX_STYLE::default(),
             class_name,
             w!("Zenden Capture Diagnostic"),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            WS_OVERLAPPED
+                | WS_CAPTION
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | if usb_layout {
+                    WS_CLIPCHILDREN
+                } else {
+                    WINDOW_STYLE::default()
+                },
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            490,
-            474,
+            if usb_layout { 1000 } else { 490 },
+            if usb_layout { 614 } else { 474 },
             None,
             None,
             Some(instance),

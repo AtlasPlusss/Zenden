@@ -36,6 +36,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var listen: Button
     private lateinit var options: Button
     private lateinit var scale: Button
+    private var videoAspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
     private var session: ReceiverSession? = null
     private var generation = 0
     private var foreground = false
@@ -161,6 +162,14 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             key,
             if (mode == Mode.USB) cacheDir else null,
             onStatus = { message -> runOnUiThread { if (generation == token && !stopping) status.text = message } },
+            onVideoSize = { width, height ->
+                runOnUiThread {
+                    if (generation == token && !stopping) {
+                        videoAspect = width.toFloat() / height
+                        layoutVideo()
+                    }
+                }
+            },
             onVideoVisible = { visible ->
                 runOnUiThread {
                     if (generation == token && !stopping) showVideo(visible)
@@ -227,10 +236,9 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         val width = root.width
         val height = root.height
         if (width <= 0 || height <= 0) return
-        val aspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
-        val widthScale = width / aspect
+        val widthScale = width / videoAspect
         val videoHeight = (if (fill) maxOf(height.toFloat(), widthScale) else minOf(height.toFloat(), widthScale)).toInt()
-        val videoWidth = (videoHeight * aspect).toInt()
+        val videoWidth = (videoHeight * videoAspect).toInt()
         if (video.layoutParams.width != videoWidth || video.layoutParams.height != videoHeight) {
             video.layoutParams = FrameLayout.LayoutParams(videoWidth, videoHeight, Gravity.CENTER)
         }
