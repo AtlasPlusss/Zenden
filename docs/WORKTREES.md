@@ -104,5 +104,15 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covered the repository layout, Kotlin receiver, emulator verification
   and corresponding documentation.
 
+## IddCx sample build — TASK-011
+
+- Master Agent used the primary worktree on `spike/task-011-build-driver-sample`,
+  based on published `develop` at `41a534c` after PRs #5 and #6.
+- Scope covers the Windows lab build helper, topology comparison and supporting
+  documentation. Toolchain payloads and upstream build artifacts live outside the
+  repository. Clean x64 Release build and simulated topology validation passed.
+  The experiment goes through a PR to `develop`. Runtime validation requires an
+  isolated Windows target.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.
