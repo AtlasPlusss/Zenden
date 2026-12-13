@@ -1,6 +1,10 @@
 package com.zenden.receiver
 
 import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
 import android.widget.PopupMenu
 import android.graphics.Color
 import android.graphics.Typeface
@@ -35,6 +39,21 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var pairing: TextView
     private lateinit var listen: Button
     private lateinit var options: Button
+    private lateinit var share: Button
+    private var sharing = false
+    private var pendingProjection: Intent? = null
+    private var shareStartedAt = 0L
+    private val updates = Handler(Looper.getMainLooper())
+    private val watchSharing = object : Runnable {
+        override fun run() {
+            if (!sharing) return
+            if (!PhoneShareService.active && android.os.SystemClock.elapsedRealtime() - shareStartedAt > 3_000) {
+                finishSharing()
+            } else {
+                updates.postDelayed(this, 500)
+            }
+        }
+    }
     private lateinit var scale: Button
     private var videoAspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
     private var session: ReceiverSession? = null
@@ -106,6 +125,17 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             }.show()
         }
         home.addView(options)
+        share = button("Compartir con PC") {
+            if (sharing || PhoneShareService.active) {
+                stopService(Intent(this, PhoneShareService::class.java))
+                status.text = "Deteniendo la pantalla compartida…"
+            } else {
+                val manager = getSystemService(MediaProjectionManager::class.java)
+                @Suppress("DEPRECATION")
+                startActivityForResult(manager.createScreenCaptureIntent(), 41)
+            }
+        }
+        home.addView(share)
 
         menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -139,6 +169,47 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         updateButtons()
     }
 
+    @Deprecated("Uses the MediaProjection system consent result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 41 || resultCode != RESULT_OK || data == null) return
+        listenOnOpen = false
+        pendingProjection = data
+        if (session == null) startPendingProjection()
+        else cancelSession()
+    }
+
+    private fun startPendingProjection() {
+        val data = pendingProjection ?: return
+        if (!foreground || session != null) return
+        pendingProjection = null
+        startSharing(data)
+    }
+
+    private fun startSharing(data: Intent) {
+        sharing = true
+        shareStartedAt = android.os.SystemClock.elapsedRealtime()
+        val service = Intent(this, PhoneShareService::class.java).putExtra(PhoneShareService.CONSENT, data)
+        try {
+            startForegroundService(service)
+        } catch (_: RuntimeException) {
+            finishSharing()
+            return
+        }
+        status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
+        updateButtons()
+        updates.removeCallbacks(watchSharing)
+        updates.post(watchSharing)
+    }
+
+    private fun finishSharing() {
+        sharing = false
+        listenOnOpen = true
+        status.text = "Pantalla compartida finalizada."
+        updateButtons()
+        startIfReady()
+    }
+
     private var pendingMode: Mode? = null
 
     private fun switchMode(mode: Mode) {
@@ -151,7 +222,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun startSession(mode: Mode) {
-        if (!foreground || !surfaceReady || session != null) return
+        if (!foreground || !surfaceReady || session != null || sharing || PhoneShareService.active) return
         val token = ++generation
         val key = if (mode == Mode.MANUAL) AndroidUsbProtocol.newKey() else null
         pairing.text = key?.joinToString("") { "%02x".format(it.toInt() and 0xff) }.orEmpty()
@@ -186,7 +257,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         showVideo(false)
                         val queued = pendingMode
                         pendingMode = null
-                        if (queued != null) startSession(queued)
+                        if (pendingProjection != null) startPendingProjection()
+                        else if (queued != null) startSession(queued)
                         else if (wasStopping) startIfReady()
                         updateButtons()
                     }
@@ -250,14 +322,26 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private fun updateButtons() {
         listen.text = if (session == null) "Conectar por USB" else "Desconectar"
-        listen.isEnabled = surfaceReady && !stopping
-        options.isEnabled = surfaceReady && !stopping
+        listen.isEnabled = surfaceReady && !stopping && !sharing
+        options.isEnabled = surfaceReady && !stopping && !sharing
+        share.isEnabled = !stopping
+        share.text = if (sharing) "Detener pantalla compartida" else "Compartir con PC"
     }
 
     override fun onStart() {
         super.onStart()
         foreground = true
-        startIfReady()
+        if (pendingProjection != null) {
+            startPendingProjection()
+        } else if (PhoneShareService.active) {
+            sharing = true
+            status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
+            updates.removeCallbacks(watchSharing)
+            updates.post(watchSharing)
+            updateButtons()
+        } else {
+            startIfReady()
+        }
     }
 
     override fun onStop() {
@@ -266,6 +350,11 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         cancelSession()
         showVideo(false)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        updates.removeCallbacks(watchSharing)
+        super.onDestroy()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

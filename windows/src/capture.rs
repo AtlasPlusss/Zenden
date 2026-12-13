@@ -96,12 +96,13 @@ pub(crate) struct Capture {
 impl Capture {
     #[cfg(test)]
     pub(crate) fn start(item: GraphicsCaptureItem) -> Result<Self> {
-        Self::start_with_profile(item, crate::preview::DEFAULT_PROFILE)
+        Self::start_with_profile(item, crate::preview::DEFAULT_PROFILE, true)
     }
 
     pub(crate) fn start_with_profile(
         item: GraphicsCaptureItem,
         profile: crate::preview::Profile,
+        cursor: bool,
     ) -> Result<Self> {
         let size = item.Size()?;
         validate_size(size)?;
@@ -161,6 +162,9 @@ impl Capture {
                 }
                 Ok(())
             }))?);
+        if !cursor {
+            capture.session.SetIsCursorCaptureEnabled(false)?;
+        }
         capture.session.StartCapture()?;
         Ok(capture)
     }

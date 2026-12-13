@@ -41,11 +41,24 @@ fn write_header(writer: &mut impl Write, sequence: u64, length: u32) -> io::Resu
 }
 
 fn read_frame(reader: &mut impl Read, sequence: u64, bytes: &mut Vec<u8>) -> io::Result<bool> {
+    match read_record(reader, sequence, bytes, MAX_FRAME)? {
+        Some(0) => Err(bad_frame("Invalid private pipe frame header")),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+pub(crate) fn read_record(
+    reader: &mut impl Read,
+    sequence: u64,
+    bytes: &mut Vec<u8>,
+    max_frame: usize,
+) -> io::Result<Option<usize>> {
     let mut header = [0; 16];
     // EOF at a record boundary is normal. EOF in the rest of the record is an error.
     loop {
         match reader.read(&mut header[..1]) {
-            Ok(0) => return Ok(false),
+            Ok(0) => return Ok(None),
             Ok(_) => break,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -54,12 +67,12 @@ fn read_frame(reader: &mut impl Read, sequence: u64, bytes: &mut Vec<u8>) -> io:
     reader.read_exact(&mut header[1..])?;
     let received_sequence = u64::from_be_bytes(std::array::from_fn(|i| header[4 + i]));
     let len = u32::from_be_bytes(std::array::from_fn(|i| header[12 + i])) as usize;
-    if header[..4] != MAGIC || received_sequence != sequence || !(1..=MAX_FRAME).contains(&len) {
+    if header[..4] != MAGIC || received_sequence != sequence || len > max_frame {
         return Err(bad_frame("Invalid private pipe frame header"));
     }
     bytes.resize(len, 0);
     reader.read_exact(bytes)?;
-    Ok(true)
+    Ok(Some(len))
 }
 
 pub(crate) fn receive(

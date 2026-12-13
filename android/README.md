@@ -12,14 +12,14 @@ repository root on Windows, build it with:
 
 1. Install the debug APK on Android. Connect by USB, enable USB debugging,
    and accept the phone's prompt for this PC. Open Zenden on both devices.
-2. When the PC reports the phone is ready, click **Compartir pantalla**. Select
-   an existing window or display from the list in Zenden and click
-   **Transmitir selección**. Zenden finds ADB from the Android SDK or the
-   Windows application path and pairs automatically.
-3. For an independent display, click **Extender escritorio** and approve the
-   Windows administrator prompt. The source list opens in the same Zenden
-   window. If the list is empty, use **Win + P → Extender** and click
-   **Actualizar lista**. Select the added display and click **Transmitir selección**.
+2. In the PC map, select **Android**, open **Compartir pantalla**, then choose
+   **Compartir ventana** or **Compartir pantalla completa**. Select the source and
+   click **Transmitir selección**. Zenden pairs automatically over ADB.
+3. For an independent display, choose **Extender escritorio** inside the same
+   sharing menu and approve the Windows administrator prompt. When Zenden can
+   identify its new monitor, it streams that monitor directly. If Windows
+   needs manual activation, use **Win + P → Extender**, then pick the added
+   monitor in the list for the current extension session.
 4. On Android, double-tap the video to show **Rellenar pantalla**,
    **Volver al vídeo**, or **Salir de la transmisión**. You can also click
    **Detener** on Windows. In extended mode, Windows removes the session's
@@ -34,8 +34,19 @@ for the driver setup on the test target.
 Each workspace currently handles one device. To run a second device, open
 another instance and set the display number to 2 in **Ajustes**. With multiple
 phones connected, enter the desired USB serial in **Ajustes** for each instance.
-Current builds negotiate a 720p USB stream automatically. See the
-[wire contract](../docs/PROTOCOL.md#android-usb-preview).
+The current apps offer 720p at up to 30 fps under **Ajustes**, with a 15 fps
+profile, capture cursor setting and live USB sender diagnostics.
+
+### See the phone screen in Windows
+
+1. Open Zenden on Android, tap **Compartir con PC** and grant Android's screen
+   capture permission. Android displays an active sharing notification.
+2. In the Windows app select the **Android** card and click **Ver pantalla del
+   móvil**. The video plays in the same window.
+3. To stop, click **Detener** in Windows or the sharing notification on Android.
+   Approve a new Android capture request to start another session.
+
+See the [wire contract](../docs/PROTOCOL.md#android-usb-preview).
 
 ## Play the Windows test sequence in the emulator
 

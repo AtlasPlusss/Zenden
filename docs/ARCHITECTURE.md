@@ -76,8 +76,10 @@ one staged IddCx software device and one ADB forward. Device handles from
 slots 1 and 2 are separate. The USB workspace requires an explicit selection
 from an inline list before capture. Extended mode owns a windowless elevated
 helper that stages the driver and holds the software-device handle. The helper
-watches the parent process and the session stop event. The separate diagnostics
-use the Windows picker. This preview is built for owner acceptance on Windows
+watches the parent process and the session stop event. The Android screen-sharing service uses explicit
+MediaProjection consent and a foreground notification. Windows decodes the phone's
+AVC frames into a latest-only preview using the same authenticated ADB transport.
+The separate diagnostics use the Windows picker. This preview is built for owner acceptance on Windows
 and Android.
 
 ## Acceptance proposal

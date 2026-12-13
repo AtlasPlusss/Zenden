@@ -130,6 +130,18 @@ emulator receiver is a parallel interoperability diagnostic.
   map and right-hand device actions. Keep the same window during USB
   discovery, inline source selection, extension, cancellation and stop.
 
+## TASK-018 — Select a USB device and share in either direction
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW. Branch
+  `feature/task-018-usb-device-workspace` based on `develop` at `468a9e8`.
+- Show device actions on selection. Offer separate window and full-display
+  sources, report progress while creating the extended display, and distinguish
+  virtual-display success from sharing an existing source.
+- Negotiate smooth 720p playback at up to 30 fps and expose a 15 fps mode and
+  sender queue statistics. Verify actual latency and frame pacing on USB hardware.
+- Add Android-to-Windows viewing with MediaProjection consent, authenticated ADB
+  forwarding, and stop on either endpoint.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

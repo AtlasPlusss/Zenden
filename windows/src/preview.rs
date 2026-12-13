@@ -73,7 +73,14 @@ impl Readback {
         // The frame keeps the source surface alive through the copy submission.
         let texture = unsafe { access.GetInterface::<ID3D11Texture2D>()? };
         self.submit(&texture, now)?;
-        self.next_copy = now + self.profile.interval;
+        // Preserve the sampling cadence through small compositor timing variations.
+        // After a long pause, resume at the current frame without catching up.
+        let interval = self.profile.interval;
+        self.next_copy = if now.duration_since(self.next_copy) >= interval {
+            now + interval
+        } else {
+            self.next_copy + interval
+        };
         Ok(())
     }
 
@@ -191,14 +198,19 @@ fn downsample(
         ((width * max_height / height).max(1), max_height)
     };
     let mut pixels = vec![0; out_width * out_height * 4];
+    let columns: Vec<_> = if width == out_width {
+        Vec::new()
+    } else {
+        (0..out_width).map(|x| x * width / out_width * 4).collect()
+    };
     for (y, row) in pixels.chunks_exact_mut(out_width * 4).enumerate() {
         let source_row = y * height / out_height * stride;
         if width == out_width {
             row.copy_from_slice(&source[source_row..source_row + row.len()]);
             continue;
         }
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-            let offset = source_row + x * width / out_width * 4;
+        for (pixel, &column) in row.chunks_exact_mut(4).zip(&columns) {
+            let offset = source_row + column;
             pixel.copy_from_slice(&source[offset..offset + 4]);
         }
     }

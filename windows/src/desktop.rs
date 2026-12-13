@@ -34,6 +34,13 @@ const SEND: usize = 104;
 const NAV_SCREENS: usize = 105;
 const NAV_SETTINGS: usize = 106;
 const REFRESH_SOURCES: usize = 107;
+const PHONE: usize = 108;
+const VIEW_PHONE: usize = 109;
+const SHARE_WINDOW: usize = 110;
+const SHARE_DISPLAY: usize = 111;
+const VIDEO_PROFILE: usize = 112;
+const VIDEO_STATS: usize = 113;
+const VIDEO_CURSOR: usize = 114;
 const COMMAND: u32 = WM_APP + 1;
 const DISPLAY_CHANGED: u32 = WM_APP + 2;
 const TIMER: usize = 1;
@@ -51,6 +58,7 @@ thread_local! {
 
 enum State {
     Idle,
+    Receiving(Worker),
     Selecting {
         operation: IAsyncOperation<GraphicsCaptureItem>,
         send: bool,
@@ -74,6 +82,22 @@ struct UsbSetup {
     heading: [HWND; 3],
     nav: [HWND; 2],
     picker: [HWND; 3],
+    device: HWND,
+    view: HWND,
+    share_window: HWND,
+    share_display: HWND,
+    profile: HWND,
+    stats: HWND,
+    cursor_button: HWND,
+    show_cursor: bool,
+    phone_detected: bool,
+    selected_device: bool,
+    share_menu: bool,
+    viewing_phone: bool,
+    source_kind: sources::Kind,
+    smooth: bool,
+    show_stats: bool,
+    stats_sample: Option<(Instant, u64)>,
     settings: bool,
     sources: Option<Vec<sources::Source>>,
     baseline: Option<Vec<[u16; 32]>>,
@@ -81,7 +105,7 @@ struct UsbSetup {
     display_since: Option<Instant>,
     pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
     forward: Option<android_adb::Forward>,
-    discovery: Option<mpsc::Receiver<(String, bool, String)>>,
+    discovery: Option<mpsc::Receiver<(String, bool, bool, String)>>,
     next_scan: Instant,
     ready_for: Option<String>,
     discovery_status: String,
@@ -186,6 +210,64 @@ impl UsbSetup {
                     (217, 478, 168, 39),
                 )?,
             ],
+            device: child(
+                w!("BUTTON"),
+                w!("Android"),
+                WS_TABSTOP,
+                PHONE,
+                (532, 232, 157, 120),
+            )?,
+            view: child(
+                w!("BUTTON"),
+                w!("Ver pantalla del móvil"),
+                WS_TABSTOP,
+                VIEW_PHONE,
+                (750, 252, 208, 43),
+            )?,
+            share_window: child(
+                w!("BUTTON"),
+                w!("Compartir ventana"),
+                WS_TABSTOP,
+                SHARE_WINDOW,
+                (750, 252, 208, 43),
+            )?,
+            share_display: child(
+                w!("BUTTON"),
+                w!("Compartir pantalla completa"),
+                WS_TABSTOP,
+                SHARE_DISPLAY,
+                (750, 305, 208, 43),
+            )?,
+            profile: child(
+                w!("BUTTON"),
+                w!("Fluidez: hasta 30 FPS"),
+                WS_TABSTOP,
+                VIDEO_PROFILE,
+                (217, 355, 280, 43),
+            )?,
+            stats: child(
+                w!("BUTTON"),
+                w!("Estadísticas USB: no"),
+                WS_TABSTOP,
+                VIDEO_STATS,
+                (217, 413, 280, 43),
+            )?,
+            cursor_button: child(
+                w!("BUTTON"),
+                w!("Mostrar cursor: sí"),
+                WS_TABSTOP,
+                VIDEO_CURSOR,
+                (217, 471, 280, 43),
+            )?,
+            show_cursor: true,
+            phone_detected: false,
+            selected_device: false,
+            share_menu: false,
+            viewing_phone: false,
+            source_kind: sources::Kind::Display,
+            smooth: true,
+            show_stats: false,
+            stats_sample: None,
             settings: false,
             sources: None,
             baseline: None,
@@ -204,12 +286,18 @@ impl UsbSetup {
         let current = window_text(self.controls[1]).trim().to_owned();
         if let Some(discovery) = self.discovery.as_ref() {
             match discovery.try_recv() {
-                Ok((serial, ready, status)) => {
+                Ok((serial, detected, ready, status)) => {
                     self.discovery = None;
                     if serial == current {
                         let ready_for = ready.then_some(serial);
-                        let changed = self.ready_for != ready_for;
+                        let changed =
+                            self.ready_for != ready_for || self.phone_detected != detected;
                         self.ready_for = ready_for;
+                        self.phone_detected = detected;
+                        if !detected {
+                            self.selected_device = false;
+                            self.share_menu = false;
+                        }
                         if changed || self.discovery_status != status {
                             self.discovery_status.clone_from(&status);
                             return Ok(Some(status));
@@ -230,18 +318,18 @@ impl UsbSetup {
         std::thread::Builder::new()
             .name("zenden-usb-discovery".into())
             .spawn(move || {
-                let (ready, message) = match android_adb::Phone::find(&current) {
-                    Ok(phone) if phone.receiver_ready() => (
-                        true,
-                        format!("{} listo. Elige cómo usar la pantalla.", phone.model()),
-                    ),
+                let (detected, ready, message) = match android_adb::Phone::find(&current) {
+                    Ok(phone) if phone.receiver_ready() => {
+                        (true, true, format!("{} listo por USB.", phone.model()))
+                    }
                     Ok(_) => (
+                        true,
                         false,
                         "Teléfono detectado. Abre Zenden en Android.".to_owned(),
                     ),
-                    Err(error) => (false, error.to_string()),
+                    Err(error) => (false, false, error.to_string()),
                 };
-                let _ = send.send((current, ready, message));
+                let _ = send.send((current, detected, ready, message));
             })?;
         self.discovery = Some(receive);
         Ok(None)
@@ -273,6 +361,15 @@ struct Window {
 impl Window {
     fn command(&mut self, command: usize) -> Result<()> {
         if command == STOP {
+            if let Some(setup) = self.usb_setup.as_mut()
+                && setup.share_menu
+                && setup.pending.is_none()
+                && setup.forward.is_none()
+            {
+                setup.share_menu = false;
+                self.update_controls();
+                return Ok(());
+            }
             self.stop(if self.usb_setup.is_some() {
                 "Sesión detenida."
             } else {
@@ -281,6 +378,27 @@ impl Window {
             return Ok(());
         }
         if let Some(setup) = self.usb_setup.as_mut() {
+            if command == PHONE {
+                if setup.phone_detected && setup.pending.is_none() && setup.forward.is_none() {
+                    setup.selected_device = true;
+                    setup.share_menu = false;
+                    self.update_controls();
+                }
+                return Ok(());
+            }
+            if matches!(command, VIDEO_PROFILE | VIDEO_STATS | VIDEO_CURSOR) {
+                if setup.settings {
+                    if command == VIDEO_PROFILE {
+                        setup.smooth = !setup.smooth;
+                    } else if command == VIDEO_STATS {
+                        setup.show_stats = !setup.show_stats;
+                    } else {
+                        setup.show_cursor = !setup.show_cursor;
+                    }
+                    self.update_controls();
+                }
+                return Ok(());
+            }
             if command == NAV_SCREENS || command == NAV_SETTINGS {
                 if setup.sources.is_none() && setup.pending.is_none() && setup.forward.is_none() {
                     setup.settings = command == NAV_SETTINGS;
@@ -312,6 +430,7 @@ impl Window {
                     setup.picker[1],
                     sources,
                     setup.baseline.as_deref(),
+                    setup.source_kind,
                 )?;
                 if let Some(item) = item {
                     setup.sources = None;
@@ -324,9 +443,26 @@ impl Window {
                 || setup.forward.is_some()
                 || self.retiring.is_some()
                 || setup.settings
+                || !setup.selected_device
             {
                 return Ok(());
             }
+            if command == START {
+                setup.share_menu = true;
+                self.update_controls();
+                return Ok(());
+            }
+            if !matches!(command, SEND | SHARE_WINDOW | SHARE_DISPLAY | VIEW_PHONE) {
+                return Ok(());
+            }
+            setup.viewing_phone = command == VIEW_PHONE;
+            setup.source_kind = if command == SHARE_WINDOW {
+                sources::Kind::Window
+            } else {
+                sources::Kind::Display
+            };
+            let smooth = setup.smooth;
+            let viewing_phone = setup.viewing_phone;
             let serial = window_text(setup.controls[1]);
             let slot = match window_text(setup.controls[3]).trim() {
                 "1" => 1,
@@ -353,6 +489,11 @@ impl Window {
                         let forward = android_adb::Forward::open(phone)?;
                         let target =
                             android_usb::Target::automatic(forward.port, slot, forward.pairing()?);
+                        let target = if viewing_phone {
+                            target.phone()?
+                        } else {
+                            target.smooth(smooth)
+                        };
                         Ok((forward, target))
                     })();
                     let _ = sender.send(result);
@@ -366,15 +507,28 @@ impl Window {
 
     fn refresh_sources(&mut self) -> Result<()> {
         let setup = self.usb_setup.as_mut().expect("USB workspace");
-        let items = sources::refresh(self.hwnd, setup.picker[1], setup.baseline.as_deref())?;
+        if let (Some(before), Some(android)) = (setup.baseline.as_deref(), self.android.as_ref())
+            && let Some(item) = sources::known_extension(self.hwnd, before, android.target.slot)?
+        {
+            setup.sources = None;
+            return self.begin_capture(item, true);
+        }
+        let items = sources::refresh(
+            self.hwnd,
+            setup.picker[1],
+            setup.baseline.as_deref(),
+            setup.source_kind,
+        )?;
         let status = if setup.baseline.is_some() {
             if items.is_empty() {
                 "No hay una pantalla extendida activa. Usa Win + P → Extender y actualiza la lista."
             } else {
                 "Selecciona la pantalla añadida y comienza a transmitir."
             }
+        } else if setup.source_kind == sources::Kind::Window {
+            "Selecciona la ventana que quieres compartir."
         } else {
-            "Selecciona una pantalla o ventana de la lista."
+            "Selecciona la pantalla completa que quieres compartir."
         };
         setup.sources = Some(items);
         self.controls(status);
@@ -388,16 +542,17 @@ impl Window {
                 "Windows no admite la captura en esta sesión.",
             ));
         }
-        let profile = if self
+        let profile = self
             .android
             .as_ref()
-            .is_some_and(|android| android.target.hd)
-        {
-            android_usb::HD_CAPTURE
-        } else {
-            crate::preview::DEFAULT_PROFILE
-        };
-        let capture = Capture::start_with_profile(item, profile)?;
+            .map_or(crate::preview::DEFAULT_PROFILE, |android| {
+                android.target.capture_profile()
+            });
+        let cursor = self
+            .usb_setup
+            .as_ref()
+            .is_none_or(|setup| setup.show_cursor);
+        let capture = Capture::start_with_profile(item, profile, cursor)?;
         let codec = if let Some(android) = self.android.as_ref() {
             Worker::start_android(android.target)?
         } else if send {
@@ -470,6 +625,11 @@ impl Window {
                     setup.pending = None;
                     let (forward, target) = result?;
                     setup.forward = Some(forward);
+                    if setup.viewing_phone {
+                        self.state = State::Receiving(Worker::start_phone(target)?);
+                        self.controls("Esperando el vídeo del teléfono…");
+                        return Ok(());
+                    }
                     self.android = Some(AndroidDisplay {
                         target,
                         device: None,
@@ -477,7 +637,7 @@ impl Window {
                         extended: false,
                     });
                     if setup.baseline.is_some() {
-                        self.status("Preparando la pantalla extendida…");
+                        self.status("Autoriza Windows para crear la pantalla extendida…");
                         let display = match DisplayProcess::launch(self.hwnd, target.slot) {
                             Err(error)
                                 if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) =>
@@ -490,7 +650,7 @@ impl Window {
                         let setup = self.usb_setup.as_mut().expect("USB workspace");
                         setup.display = Some(display);
                         setup.display_since = Some(Instant::now());
-                        self.update_controls();
+                        self.controls("Windows está preparando la pantalla extendida…");
                     } else {
                         self.refresh_sources()?;
                         if let Some(setup) = self.usb_setup.as_ref() {
@@ -519,6 +679,13 @@ impl Window {
             if let Some(since) = setup.display_since {
                 if ready {
                     setup.display_since = None;
+                    let Some(before) = setup.baseline.as_deref() else {
+                        return Ok(());
+                    };
+                    let current = sources::monitor_names()?;
+                    if before.len() == 1 && current.iter().all(|name| before.contains(name)) {
+                        let _ = sources::request_extension();
+                    }
                     self.refresh_sources()?;
                 } else if since.elapsed() >= Duration::from_secs(30) {
                     return Err(Error::new(
@@ -552,6 +719,14 @@ impl Window {
         }
         match &self.state {
             State::Idle => {}
+            State::Receiving(codec) => {
+                if let (Some(frame), _) = codec.take()? {
+                    if window_text(self.status) != "Viendo la pantalla del teléfono" {
+                        self.controls("Viendo la pantalla del teléfono");
+                    }
+                    self.show_preview(Some(frame));
+                }
+            }
             State::Selecting { operation, send } => match operation.Status()? {
                 AsyncStatus::Started => {}
                 AsyncStatus::Canceled => self.stop("Selection canceled."),
@@ -597,25 +772,20 @@ impl Window {
                         if let Some(frame) = preview {
                             codec.offer(frame)?;
                         }
-                        if let Some(sample) = sample {
+                        if self.usb_setup.is_none()
+                            && let Some(sample) = sample
+                        {
                             let seconds = sample.elapsed_ticks as f64 / 10_000_000.0;
                             let fps = if seconds > 0.0 {
                                 (sample.sequence - 1) as f64 / seconds
                             } else {
                                 0.0
                             };
-                            if self.usb_setup.is_some() {
-                                let transmitting = "Transmitiendo por USB";
-                                if window_text(self.status) != transmitting {
-                                    self.status(transmitting);
-                                }
-                            } else {
-                                self.status(&format!(
-                                "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
-                                if self.android.is_some() { "Transmitiendo por USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
-                                sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
-                                ));
-                            }
+                            self.status(&format!(
+                            "{} · {} × {} px\r\n{} frames · {:.1} average FPS · {} metadata samples replaced\r\nLatest sample age: {} ms",
+                            if self.android.is_some() { "Transmitiendo por USB" } else if *send { "Sending to local receiver" } else { "Capturing" },
+                            sample.size.Width, sample.size.Height, sample.sequence, fps, replacements, sample.arrived.elapsed().as_millis(),
+                            ));
                         }
                     }
                 }
@@ -626,7 +796,25 @@ impl Window {
                     } else {
                         "Private H.264 pipe"
                     };
-                    if self.usb_setup.is_none() {
+                    if let Some(setup) = self.usb_setup.as_mut() {
+                        let total = codec.sent_frames()?;
+                        if total > 0 && window_text(self.status) != "Transmitiendo por USB" {
+                            // Report completed transport writes, including on a static source.
+                            unsafe { SetWindowTextW(self.status, w!("Transmitiendo por USB"))? };
+                        }
+                        if setup.show_stats {
+                            let now = Instant::now();
+                            let (last, previous) = *setup.stats_sample.get_or_insert((now, total));
+                            let elapsed = now.duration_since(last).as_secs_f64();
+                            if elapsed >= 1.0 {
+                                setup.stats_sample = Some((now, total));
+                                self.set_metrics(&format!(
+                                    "{:.0} FPS USB · {replaced} descartados",
+                                    (total - previous) as f64 / elapsed
+                                ));
+                            }
+                        }
+                    } else {
                         self.set_metrics(&format!("{transport} · {replaced} queue replacements"));
                     }
                     return Ok(());
@@ -667,6 +855,9 @@ impl Window {
             setup.pending = None;
             setup.forward = None;
             setup.sources = None;
+            setup.share_menu = false;
+            setup.viewing_phone = false;
+            setup.stats_sample = None;
             setup.baseline = None;
             setup.display_since = None;
             setup.display = None;
@@ -713,26 +904,86 @@ impl Window {
             let connecting = setup.pending.is_some();
             let connected = setup.forward.is_some();
             let choosing = setup.sources.is_some();
-            let offer_actions = !connected && !connecting && !setup.settings;
+            let panel = setup.selected_device && !setup.settings;
+            let offer_actions = panel && !connected && !connecting;
+            let sharing = offer_actions && setup.share_menu;
             let ready = setup.ready_for.as_deref() == Some(window_text(setup.controls[1]).trim());
-            let streaming = matches!(self.state, State::Active { .. });
-            usb_theme::set_state(
-                self.hwnd,
-                ready || connected,
-                streaming,
-                setup.settings,
-                choosing,
-            );
-            let quality = match self.android.as_ref() {
-                Some(android) if android.target.hd => "Calidad USB · 720p",
-                Some(_) => "Calidad USB · 448 × 256",
-                None => "",
+            let viewing = matches!(self.state, State::Receiving(..));
+            let streaming = matches!(self.state, State::Active { .. }) || viewing;
+            usb_theme::set_state(self.hwnd, ready || connected, streaming, setup);
+            let quality = if viewing {
+                "Android → PC · USB"
+            } else if let Some(android) = self.android.as_ref() {
+                if let Some(settings) = android.target.video_settings() {
+                    if settings.fps == 30 {
+                        "720p · hasta 30 FPS"
+                    } else {
+                        "720p · hasta 15 FPS"
+                    }
+                } else {
+                    "USB · 448 × 256"
+                }
+            } else {
+                ""
             };
             self.set_metrics(quality);
             unsafe {
-                for control in setup.controls {
+                for control in setup.controls.into_iter().chain([
+                    setup.profile,
+                    setup.stats,
+                    setup.cursor_button,
+                ]) {
                     let _ = ShowWindow(control, if setup.settings { SW_SHOW } else { SW_HIDE });
                 }
+                for (control, visible) in [
+                    (
+                        setup.device,
+                        setup.phone_detected && !setup.settings && !choosing && !viewing,
+                    ),
+                    (setup.view, offer_actions && !sharing),
+                    (setup.share_window, sharing),
+                    (setup.share_display, sharing),
+                    (self.preview, viewing),
+                ] {
+                    let _ = ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE });
+                }
+                let _ = EnableWindow(setup.device, !connecting && !connected);
+                for action in [setup.view, setup.share_window, setup.share_display] {
+                    let _ = EnableWindow(action, ready && self.retiring.is_none());
+                }
+                let _ = InvalidateRect(Some(setup.device), None, false);
+                let _ = SetWindowTextW(
+                    setup.heading[2],
+                    if panel {
+                        w!("Android")
+                    } else {
+                        w!("Conexión USB")
+                    },
+                );
+                let _ = SetWindowTextW(
+                    setup.profile,
+                    if setup.smooth {
+                        w!("Fluidez: hasta 30 FPS")
+                    } else {
+                        w!("Estabilidad: hasta 15 FPS")
+                    },
+                );
+                let _ = SetWindowTextW(
+                    setup.cursor_button,
+                    if setup.show_cursor {
+                        w!("Mostrar cursor: sí")
+                    } else {
+                        w!("Mostrar cursor: no")
+                    },
+                );
+                let _ = SetWindowTextW(
+                    setup.stats,
+                    if setup.show_stats {
+                        w!("Estadísticas USB: sí")
+                    } else {
+                        w!("Estadísticas USB: no")
+                    },
+                );
                 for control in setup.picker {
                     let _ = ShowWindow(control, if choosing { SW_SHOW } else { SW_HIDE });
                 }
@@ -740,10 +991,10 @@ impl Window {
                     let _ = EnableWindow(control, !connecting && !connected);
                     let _ = InvalidateRect(Some(control), None, false);
                 }
-                let _ = ShowWindow(self.send, if offer_actions { SW_SHOW } else { SW_HIDE });
+                let _ = ShowWindow(self.send, if sharing { SW_SHOW } else { SW_HIDE });
                 let _ = ShowWindow(
                     self.start,
-                    if offer_actions || choosing {
+                    if (offer_actions && !sharing) || choosing {
                         SW_SHOW
                     } else {
                         SW_HIDE
@@ -768,7 +1019,7 @@ impl Window {
                         offer_actions && ready && self.retiring.is_none()
                     },
                 );
-                let _ = EnableWindow(self.send, offer_actions && ready && self.retiring.is_none());
+                let _ = EnableWindow(self.send, sharing && ready && self.retiring.is_none());
                 let _ = SetWindowTextW(
                     self.stop,
                     if streaming {
@@ -779,7 +1030,7 @@ impl Window {
                 );
                 let _ = ShowWindow(
                     self.stop,
-                    if connected || connecting {
+                    if connected || connecting || sharing {
                         SW_SHOW
                     } else {
                         SW_HIDE
@@ -814,6 +1065,7 @@ impl Drop for Window {
 fn release(state: State) -> Option<JoinHandle<()>> {
     match state {
         State::Idle => None,
+        State::Receiving(codec) => codec.stop(),
         State::Selecting { operation, .. } => {
             let _ = operation.Cancel();
             None
@@ -876,7 +1128,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
     } else if let Mode::AndroidSetup = mode {
         let setup = UsbSetup::create(window.hwnd)?;
         usb_theme::install(
-            [(window.start, 305), (window.send, 252), (window.stop, 358)],
+            [(window.start, 305), (window.send, 358), (window.stop, 411)],
             &setup,
             window.status,
             window.metrics,
@@ -885,6 +1137,15 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
         window.usb_setup = Some(setup);
         unsafe {
             let _ = ShowWindow(window.preview, SW_HIDE);
+            SetWindowPos(
+                window.preview,
+                None,
+                184,
+                86,
+                528,
+                456,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )?;
             SetWindowTextW(window.hwnd, w!("Zenden · Android por USB"))?;
             SetWindowTextW(window.start, w!("Compartir pantalla"))?;
             SetWindowTextW(window.stop, w!("Detener"))?;
@@ -896,7 +1157,13 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
     }
     // The message buffer is initialized, and the HWND is owned by this thread.
     unsafe {
-        if SetTimer(Some(window.hwnd), TIMER, 33, None) == 0 {
+        if SetTimer(
+            Some(window.hwnd),
+            TIMER,
+            if window.usb_setup.is_some() { 10 } else { 33 },
+            None,
+        ) == 0
+        {
             return Err(Error::from_thread());
         }
         let _ = ShowWindow(window.hwnd, SW_SHOW);
@@ -1176,12 +1443,16 @@ extern "system" fn preview_proc(
                     },
                     ..Default::default()
                 };
+                let scale = (f64::from(client.right) / f64::from(width))
+                    .min(f64::from(client.bottom) / f64::from(height));
+                let draw_width = (f64::from(width) * scale) as i32;
+                let draw_height = (f64::from(height) * scale) as i32;
                 let rows = StretchDIBits(
                     dc,
-                    (client.right - width) / 2,
-                    (client.bottom - height) / 2,
-                    width,
-                    height,
+                    (client.right - draw_width) / 2,
+                    (client.bottom - draw_height) / 2,
+                    draw_width,
+                    draw_height,
                     0,
                     0,
                     width,
@@ -1219,7 +1490,19 @@ extern "system" fn window_proc(
                 if wparam.0 >> 16 == 0
                     && matches!(
                         wparam.0,
-                        START | SEND | STOP | NAV_SCREENS | NAV_SETTINGS | REFRESH_SOURCES
+                        START
+                            | SEND
+                            | STOP
+                            | NAV_SCREENS
+                            | NAV_SETTINGS
+                            | REFRESH_SOURCES
+                            | PHONE
+                            | VIEW_PHONE
+                            | SHARE_WINDOW
+                            | SHARE_DISPLAY
+                            | VIDEO_PROFILE
+                            | VIDEO_STATS
+                            | VIDEO_CURSOR
                     ) =>
             {
                 // Queue the action so opening the picker cannot reenter application state.

@@ -1,4 +1,4 @@
-use super::{NAV_SCREENS, NAV_SETTINGS, SEND, START, STOP, UsbSetup};
+use super::{NAV_SCREENS, NAV_SETTINGS, PHONE, SHARE_WINDOW, START, STOP, UsbSetup};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -37,6 +37,8 @@ struct UsbTheme {
     streaming: bool,
     settings: bool,
     choosing: bool,
+    detected: bool,
+    selected: bool,
     background: HBRUSH,
     sidebar: HBRUSH,
     panel: HBRUSH,
@@ -65,6 +67,8 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             streaming: false,
             settings: false,
             choosing: false,
+            detected: false,
+            selected: false,
             background: CreateSolidBrush(BACKGROUND),
             sidebar: CreateSolidBrush(SIDEBAR),
             panel: CreateSolidBrush(PANEL),
@@ -83,7 +87,16 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             .map(|(button, _)| button)
             .into_iter()
             .chain(setup.nav)
-            .chain([setup.picker[2]])
+            .chain([
+                setup.picker[2],
+                setup.device,
+                setup.view,
+                setup.share_window,
+                setup.share_display,
+                setup.profile,
+                setup.stats,
+                setup.cursor_button,
+            ])
         {
             let style = GetWindowLongPtrW(button, GWL_STYLE);
             SetWindowLongPtrW(button, GWL_STYLE, (style & !0x0f) | (BS_OWNERDRAW as isize));
@@ -93,7 +106,16 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             .chain(fields)
             .chain(&setup.picker)
             .copied()
-            .chain([status, metrics])
+            .chain([
+                status,
+                metrics,
+                setup.view,
+                setup.share_window,
+                setup.share_display,
+                setup.profile,
+                setup.stats,
+                setup.cursor_button,
+            ])
         {
             let font = if control == heading[1] {
                 theme.title
@@ -171,18 +193,35 @@ pub(super) fn style_caption(hwnd: HWND) {
     }
 }
 
-pub(super) fn set_state(hwnd: HWND, ready: bool, streaming: bool, settings: bool, choosing: bool) {
+pub(super) fn set_state(hwnd: HWND, ready: bool, streaming: bool, setup: &UsbSetup) {
+    let settings = setup.settings;
+    let choosing = setup.sources.is_some();
     let changed = THEME.with(|current| {
         let mut current = current.borrow_mut();
         let Some(theme) = current.as_mut() else {
             return false;
         };
-        let changed = (theme.ready, theme.streaming, theme.settings, theme.choosing)
-            != (ready, streaming, settings, choosing);
+        let changed = (
+            theme.ready,
+            theme.streaming,
+            theme.settings,
+            theme.choosing,
+            theme.detected,
+            theme.selected,
+        ) != (
+            ready,
+            streaming,
+            settings,
+            choosing,
+            setup.phone_detected,
+            setup.selected_device,
+        );
         theme.ready = ready;
         theme.streaming = streaming;
         theme.settings = settings;
         theme.choosing = choosing;
+        theme.detected = setup.phone_detected;
+        theme.selected = setup.selected_device;
         changed
     });
     if changed {
@@ -314,43 +353,68 @@ impl UsbTheme {
             } else {
                 BORDER
             };
-            box_at(dc, rect(418, 291, 532, 293), link, link, 0);
-            box_at(dc, rect(447, 278, 504, 306), PANEL, link, 14);
-            text_in(
-                dc,
-                "USB",
-                rect(447, 278, 504, 306),
-                if self.ready { OUTLINE } else { MUTED },
-            );
-            box_at(dc, rect(207, 214, 418, 370), PANEL, BORDER, 18);
-            box_at(
-                dc,
-                rect(532, 232, 689, 352),
-                INK,
-                if self.ready { OUTLINE } else { BORDER },
-                18,
-            );
-
-            box_at(dc, rect(281, 241, 344, 284), OUTLINE, OUTLINE, 9);
-            box_at(dc, rect(284, 244, 341, 281), INK, INK, 6);
-            box_at(dc, rect(310, 284, 315, 294), OUTLINE, OUTLINE, 0);
-            box_at(dc, rect(295, 294, 330, 298), OUTLINE, OUTLINE, 3);
-            box_at(dc, rect(596, 245, 625, 291), OUTLINE, OUTLINE, 10);
-            box_at(dc, rect(598, 247, 623, 289), PANEL, PANEL, 8);
-            box_at(dc, rect(605, 251, 616, 253), OUTLINE, OUTLINE, 2);
+            if self.detected {
+                box_at(dc, rect(418, 291, 532, 293), link, link, 0);
+                box_at(dc, rect(447, 278, 504, 306), PANEL, link, 14);
+                text_in(
+                    dc,
+                    "USB",
+                    rect(447, 278, 504, 306),
+                    if self.ready { OUTLINE } else { MUTED },
+                );
+            }
+            let x = if self.detected { 0 } else { 135 };
+            box_at(dc, rect(207 + x, 214, 418 + x, 370), PANEL, BORDER, 18);
+            box_at(dc, rect(281 + x, 241, 344 + x, 284), OUTLINE, OUTLINE, 9);
+            box_at(dc, rect(284 + x, 244, 341 + x, 281), INK, INK, 6);
+            box_at(dc, rect(310 + x, 284, 315 + x, 294), OUTLINE, OUTLINE, 0);
+            box_at(dc, rect(295 + x, 294, 330 + x, 298), OUTLINE, OUTLINE, 3);
             let label_font = SelectObject(dc, self.subtitle.into());
-            text_in(dc, "PC", rect(212, 309, 418, 350), TEXT);
-            text_in(
-                dc,
-                "Android",
-                rect(532, 298, 689, 335),
-                if self.ready { TEXT } else { MUTED },
-            );
+            text_in(dc, "PC", rect(212 + x, 309, 418 + x, 350), TEXT);
             SelectObject(dc, label_font);
         }
     }
 
+    fn phone_tile(&self, item: &DRAWITEMSTRUCT) {
+        unsafe {
+            let dc = item.hDC;
+            FillRect(dc, &item.rcItem, self.background);
+            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let pen = SelectObject(dc, GetStockObject(DC_PEN));
+            let font = SelectObject(dc, self.subtitle.into());
+            let border = if self.selected {
+                OUTLINE
+            } else if self.ready {
+                ACCENT
+            } else {
+                BORDER
+            };
+            box_at(
+                dc,
+                item.rcItem,
+                if self.selected { INK } else { PANEL },
+                border,
+                18,
+            );
+            box_at(dc, rect(64, 14, 93, 59), OUTLINE, OUTLINE, 10);
+            box_at(dc, rect(66, 16, 91, 57), PANEL, PANEL, 8);
+            box_at(dc, rect(73, 20, 84, 22), OUTLINE, OUTLINE, 2);
+            SetBkMode(dc, TRANSPARENT);
+            text_in(dc, "Android", rect(0, 66, 157, 110), TEXT);
+            if item.itemState.0 & ODS_FOCUS.0 != 0 {
+                let _ = DrawFocusRect(dc, &rect(5, 5, 152, 115));
+            }
+            for object in [font, pen, brush] {
+                SelectObject(dc, object);
+            }
+        }
+    }
+
     fn button(&self, item: &DRAWITEMSTRUCT) {
+        if item.CtlID as usize == PHONE {
+            self.phone_tile(item);
+            return;
+        }
         let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         let id = item.CtlID as usize;
@@ -361,7 +425,7 @@ impl UsbTheme {
             } else {
                 NAV_SCREENS
             };
-        let primary = id == if self.choosing { START } else { SEND };
+        let primary = matches!(id, START | SHARE_WINDOW);
         let brush = if nav && selected {
             self.panel
         } else if disabled && !nav {
@@ -387,7 +451,7 @@ impl UsbTheme {
                 if nav { self.sidebar } else { self.panel },
             );
             let old_brush = SelectObject(dc, brush.into());
-            let outline = id == START && !primary && !disabled && !pressed;
+            let outline = !nav && !primary && !disabled && !pressed;
             let old_pen = SelectObject(dc, GetStockObject(if outline { DC_PEN } else { NULL_PEN }));
             if outline {
                 SetDCPenColor(dc, BORDER);

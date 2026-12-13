@@ -162,5 +162,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covers USB media negotiation, Windows capture and presentation, Android
   decoding, and the protocol contract. Review and physical-phone acceptance are pending.
 
+## USB device workspace and phone viewing — TASK-018
+
+- Master Agent used the primary worktree on `feature/task-018-usb-device-workspace`
+  from `develop` at `468a9e8` after PR #13.
+- Scope covers source selection, virtual-display progress and fallback, USB
+  profiles, phone capture consent, and rendering the phone stream in Windows.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

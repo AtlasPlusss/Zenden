@@ -141,3 +141,8 @@ smoke check with simulated ADB verified discovery, inline settings, repeated
 source selection and cancellation on the same window handle. The synthetic 720p
 H.264 round-trip and Android debug build passed. Physical-phone playback and
 the elevated virtual-device flow on the lab target remain pending.
+TASK-018 verifies both USB media directions against an Android emulator over ADB.
+The phone's screen was rendered in the Windows workspace after MediaProjection
+consent, then Windows video rendered in the Android receiver after stopping and
+changing directions. Windows tests and both builds passed. Physical USB
+latency, sustained FPS and extended-driver activation need a lab run.

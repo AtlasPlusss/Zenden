@@ -7,7 +7,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 
-internal class UsbPairing private constructor(private val path: File) : Closeable {
+internal class UsbPairing private constructor(private val path: File, private val capability: Byte) : Closeable {
     var key: ByteArray? = null
         private set
 
@@ -20,7 +20,7 @@ internal class UsbPairing private constructor(private val path: File) : Closeabl
             throw IOException("Could not open USB pairing pipe", error)
         }
         val fresh = key ?: AndroidUsbProtocol.newKey()
-        val offer = fresh + AndroidUsbProtocol.HD_CAPABILITY
+        val offer = fresh + byteArrayOf(AndroidUsbProtocol.HD_CAPABILITY, capability)
         try {
             if (Os.write(pipe, offer, 0, offer.size) == offer.size) {
                 key = fresh
@@ -44,12 +44,12 @@ internal class UsbPairing private constructor(private val path: File) : Closeabl
     }
 
     companion object {
-        fun open(cache: File): UsbPairing {
+        fun open(cache: File, capability: Byte = 1): UsbPairing {
             val path = File(cache, "zenden-usb-pairing")
             path.delete()
             try {
                 Os.mkfifo(path.path, 0x180) // 0600
-                return UsbPairing(path)
+                return UsbPairing(path, capability)
             } catch (error: ErrnoException) {
                 path.delete()
                 throw IOException("Could not open USB pairing pipe", error)
