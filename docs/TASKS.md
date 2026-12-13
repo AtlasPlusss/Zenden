@@ -142,6 +142,15 @@ emulator receiver is a parallel interoperability diagnostic.
 - Add Android-to-Windows viewing with MediaProjection consent, authenticated ADB
   forwarding, and stop on either endpoint.
 
+## TASK-019 — Check display-driver trust before elevation
+
+- Priority: P0. Owner: Master Agent. Status: IN_REVIEW. Branch
+  `fix/task-019-display-driver-trust` from `develop` at `9c0463e`.
+- Diagnose the reported catalog failure through the Windows SetupAPI log.
+  Reject an untrusted embedded package before UAC and expose the Windows
+  error code. Support embedding a signed deployment package.
+- Confirm regular-PC extension after a trusted package is available.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

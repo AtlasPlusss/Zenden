@@ -2,17 +2,19 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=ZENDEN_DISPLAY_DRIVER");
     println!("cargo:rerun-if-env-changed=ZENDEN_TEST_DRIVER");
     let path = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
         .join("test_driver.rs");
     let mut files = String::from("pub(super) static DRIVER: &[(&str, &[u8])] = &[\n");
-    if let Some(directory) = std::env::var_os("ZENDEN_TEST_DRIVER") {
+    let package = std::env::var_os("ZENDEN_DISPLAY_DRIVER")
+        .or_else(|| std::env::var_os("ZENDEN_TEST_DRIVER"));
+    if let Some(directory) = package {
         let directory = PathBuf::from(directory);
         for name in [
             "IddSampleDriver.inf",
             "IddSampleDriver.dll",
             "iddsampledriver.cat",
-            "ZendenIddCxLab.cer",
             "LICENSE",
         ] {
             let file = directory

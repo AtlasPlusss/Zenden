@@ -1,6 +1,5 @@
 use std::ffi::c_void;
 use std::fs;
-use std::io;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -8,12 +7,16 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    SP_INF_SIGNER_INFO_V2_W, SetupVerifyInfFileW,
+};
 use windows::Win32::Devices::Enumeration::Pnp::{
     HSWDEVICE, SW_DEVICE_CREATE_INFO, SWDeviceCapabilitiesDriverRequired,
     SWDeviceCapabilitiesRemovable, SwDeviceClose, SwDeviceCreate,
 };
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, HANDLE, HWND, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CERT_E_UNTRUSTEDROOT, E_FAIL, E_INVALIDARG, ERROR_SUCCESS_REBOOT_REQUIRED, HANDLE, HWND,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -33,50 +36,110 @@ mod package {
     include!(concat!(env!("OUT_DIR"), "/test_driver.rs"));
 }
 
-// Distinguish a rejected test package from failures creating the software device.
-const DRIVER_PACKAGE_REJECTED: HRESULT = HRESULT(0x8004_2018u32 as i32);
+struct DriverFiles(PathBuf);
+
+impl DriverFiles {
+    fn extract() -> Result<Option<Self>> {
+        if package::DRIVER.is_empty() {
+            return Ok(None);
+        }
+        let mut nonce = [0u8; 16];
+        // A fresh directory isolates each check from parallel processes and stale files.
+        unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
+        let suffix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = std::env::temp_dir().join(format!("zenden-driver-{suffix}"));
+        fs::create_dir(&path)?;
+        let files = Self(path);
+        for (name, contents) in package::DRIVER {
+            fs::write(files.0.join(name), contents)?;
+        }
+        Ok(Some(files))
+    }
+
+    fn inf(&self) -> PathBuf {
+        self.0.join("IddSampleDriver.inf")
+    }
+
+    fn verify(&self) -> Result<()> {
+        let inf_path = self.inf();
+        let inf = HSTRING::from(inf_path.as_os_str());
+        let mut signer = SP_INF_SIGNER_INFO_V2_W {
+            cbSize: size_of::<SP_INF_SIGNER_INFO_V2_W>() as u32,
+            ..Default::default()
+        };
+        // SetupAPI reads the INF/catalog. It does not stage a driver or change trust settings.
+        if !unsafe { SetupVerifyInfFileW(&inf, None, &mut signer) }.as_bool() {
+            let code = Error::from_thread().code();
+            return Err(driver_error(code));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DriverFiles {
+    fn drop(&mut self) {
+        for (name, _) in package::DRIVER {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn driver_error(code: HRESULT) -> Error {
+    if code == CERT_E_UNTRUSTEDROOT {
+        return Error::new(
+            code,
+            "Windows no confía en la firma del controlador (0x800B0109).",
+        );
+    }
+    if code == HRESULT::from_win32(ERROR_SUCCESS_REBOOT_REQUIRED.0) {
+        return Error::new(
+            code,
+            "Windows instaló el controlador y necesita reiniciarse antes de extender.",
+        );
+    }
+    Error::new(
+        code,
+        format!(
+            "No se pudo preparar la pantalla virtual. Código de Windows: {:#010X}.",
+            code.0 as u32
+        ),
+    )
+}
+
+pub(crate) fn verify_embedded_package() -> Result<()> {
+    if let Some(files) = DriverFiles::extract()? {
+        files.verify()?;
+    }
+    Ok(())
+}
 
 fn stage_embedded_package() -> Result<()> {
-    if package::DRIVER.is_empty() {
+    let Some(files) = DriverFiles::extract()? else {
         return Ok(());
-    }
+    };
+    files.verify()?;
     let mut system_path = [0; 512];
     // Windows writes at most the size of the supplied buffer.
     let length = unsafe { GetSystemDirectoryW(Some(&mut system_path)) } as usize;
     if length == 0 || length >= system_path.len() {
-        return Err(windows::core::Error::from_thread());
+        return Err(Error::from_thread());
     }
     let staging_tool =
         PathBuf::from(String::from_utf16_lossy(&system_path[..length])).join("pnputil.exe");
-    let mut nonce = [0; 8];
-    // The RNG writes only into the nonce buffer.
-    unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
-    let directory =
-        std::env::temp_dir().join(format!("zenden-driver-{:016x}", u64::from_ne_bytes(nonce)));
-    fs::create_dir(&directory)?;
-    let install = (|| -> io::Result<bool> {
-        for (name, contents) in package::DRIVER {
-            fs::write(directory.join(name), contents)?;
-        }
-        let status = Command::new(staging_tool)
-            .arg("/add-driver")
-            .arg(directory.join("IddSampleDriver.inf"))
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            return Ok(false);
-        }
-        Ok(true)
-    })();
-    for (name, _) in package::DRIVER {
-        let _ = fs::remove_file(directory.join(name));
-    }
-    let _ = fs::remove_dir(directory);
-    if !install? {
-        return Err(Error::from_hresult(DRIVER_PACKAGE_REJECTED));
+    let status = Command::new(staging_tool)
+        .arg("/add-driver")
+        .arg(files.inf())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or(E_FAIL, |code| HRESULT::from_win32(code as u32));
+        return Err(driver_error(code));
     }
     Ok(())
 }
@@ -140,18 +203,12 @@ impl DisplayProcess {
                 WAIT_OBJECT_0 => {
                     let mut code = 0;
                     GetExitCodeProcess(process, &mut code)?;
-                    if code as i32 == DRIVER_PACKAGE_REJECTED.0 {
-                        return Err(Error::new(
-                            DRIVER_PACKAGE_REJECTED,
-                            "Windows rechazó el controlador de prueba. Revisa su firma antes de extender.",
-                        ));
-                    }
-                    return Err(Error::new(
-                        E_FAIL,
-                        format!(
-                            "No se pudo mantener la pantalla virtual. Código de Windows: {code:#010x}."
-                        ),
-                    ));
+                    let code = if code == 0 {
+                        E_FAIL
+                    } else {
+                        HRESULT(code as i32)
+                    };
+                    return Err(driver_error(code));
                 }
                 _ => return Err(Error::from_thread()),
             }
