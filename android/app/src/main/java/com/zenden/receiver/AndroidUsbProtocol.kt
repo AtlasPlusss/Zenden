@@ -19,13 +19,17 @@ internal object AndroidUsbProtocol {
     const val HD_MAX_UNIT = 512 * 1024
     private const val HELLO_SMOOTH = 0x5a444133 // ZDA3
     private const val HELLO_PHONE = 0x5a444134 // ZDA4
+    private const val HELLO_PHONE_RESIZE = 0x5a444135 // ZDA5
     private const val VIDEO = 0x5a445031 // ZDP1
+    private const val FORMAT = 0x5a445231 // ZDR1
     private val random = SecureRandom()
 
     fun newKey(): ByteArray = ByteArray(16).also(random::nextBytes)
 
     enum class Mode(val suffix: String) {
-        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), PHONE("-phone")
+        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), PHONE("-phone"), PHONE_RESIZE("-phone-resize");
+
+        val isPhone: Boolean get() = this == PHONE || this == PHONE_RESIZE
     }
 
     fun authenticate(input: DataInputStream, output: OutputStream, key: ByteArray, sendPhone: Boolean = false): Mode {
@@ -34,9 +38,10 @@ internal object AndroidUsbProtocol {
             HELLO_HD -> Mode.HD
             HELLO_SMOOTH -> Mode.SMOOTH
             HELLO_PHONE -> Mode.PHONE
+            HELLO_PHONE_RESIZE -> Mode.PHONE_RESIZE
             else -> throw IOException("Invalid USB handshake")
         }
-        if ((mode == Mode.PHONE) != sendPhone) throw IOException("USB stream direction unavailable")
+        if (mode.isPhone != sendPhone) throw IOException("USB stream direction unavailable")
         val suffix = mode.suffix
         val nonces = ByteArray(64)
         input.readFully(nonces, 0, 32)
@@ -60,6 +65,15 @@ internal object AndroidUsbProtocol {
         output.writeInt(VIDEO)
         output.writeLong(sequence)
         output.writeInt(size)
+    }
+
+    fun writeFormat(output: java.io.DataOutputStream, sequence: Long, width: Int, height: Int) {
+        output.writeInt(FORMAT)
+        output.writeLong(sequence)
+        output.writeInt(8)
+        output.writeInt(width)
+        output.writeInt(height)
+        output.flush()
     }
 
     fun readUnit(input: DataInputStream, sequence: Long, buffer: ByteArray): Int? {

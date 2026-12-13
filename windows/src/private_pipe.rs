@@ -41,11 +41,16 @@ fn write_header(writer: &mut impl Write, sequence: u64, length: u32) -> io::Resu
 }
 
 fn read_frame(reader: &mut impl Read, sequence: u64, bytes: &mut Vec<u8>) -> io::Result<bool> {
-    match read_record(reader, sequence, bytes, MAX_FRAME)? {
-        Some(0) => Err(bad_frame("Invalid private pipe frame header")),
-        Some(_) => Ok(true),
+    match read_record(reader, sequence, bytes, MAX_FRAME, false)? {
+        Some(Record::Video(size)) if size > 0 => Ok(true),
+        Some(_) => Err(bad_frame("Invalid private pipe frame header")),
         None => Ok(false),
     }
+}
+
+pub(crate) enum Record {
+    Video(usize),
+    Format([u8; 8]),
 }
 
 pub(crate) fn read_record(
@@ -53,7 +58,8 @@ pub(crate) fn read_record(
     sequence: u64,
     bytes: &mut Vec<u8>,
     max_frame: usize,
-) -> io::Result<Option<usize>> {
+    resizes: bool,
+) -> io::Result<Option<Record>> {
     let mut header = [0; 16];
     // EOF at a record boundary is normal. EOF in the rest of the record is an error.
     loop {
@@ -67,12 +73,22 @@ pub(crate) fn read_record(
     reader.read_exact(&mut header[1..])?;
     let received_sequence = u64::from_be_bytes(std::array::from_fn(|i| header[4 + i]));
     let len = u32::from_be_bytes(std::array::from_fn(|i| header[12 + i])) as usize;
-    if header[..4] != MAGIC || received_sequence != sequence || len > max_frame {
-        return Err(bad_frame("Invalid private pipe frame header"));
+    if received_sequence != sequence {
+        return Err(bad_frame("Invalid private pipe frame sequence"));
     }
-    bytes.resize(len, 0);
-    reader.read_exact(bytes)?;
-    Ok(Some(len))
+    match &header[..4] {
+        b"ZDR1" if resizes && len == 8 => {
+            let mut dimensions = [0; 8];
+            reader.read_exact(&mut dimensions)?;
+            Ok(Some(Record::Format(dimensions)))
+        }
+        magic if magic == MAGIC && len <= max_frame => {
+            bytes.resize(len, 0);
+            reader.read_exact(bytes)?;
+            Ok(Some(Record::Video(len)))
+        }
+        _ => Err(bad_frame("Invalid private pipe frame header")),
+    }
 }
 
 pub(crate) fn receive(
@@ -144,6 +160,31 @@ mod tests {
         })?;
         tx.join().unwrap()?;
         assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn format_record_requires_negotiation_and_preserves_video_sequence() -> io::Result<()> {
+        let mut packet = Vec::new();
+        packet.extend_from_slice(b"ZDR1");
+        packet.extend_from_slice(&7u64.to_be_bytes());
+        packet.extend_from_slice(&8u32.to_be_bytes());
+        let dimensions = [0, 0, 2, 208, 0, 0, 5, 0];
+        packet.extend_from_slice(&dimensions);
+        write_frame(&mut packet, 7, &[1, 2], MAX_FRAME)?;
+
+        let mut bytes = Vec::new();
+        assert!(read_record(&mut &packet[..], 7, &mut bytes, MAX_FRAME, false).is_err());
+        let mut reader = &packet[..];
+        assert!(matches!(
+            read_record(&mut reader, 7, &mut bytes, MAX_FRAME, true)?,
+            Some(Record::Format(size)) if size == dimensions
+        ));
+        assert!(matches!(
+            read_record(&mut reader, 7, &mut bytes, MAX_FRAME, true)?,
+            Some(Record::Video(2))
+        ));
+        assert_eq!(bytes, [1, 2]);
         Ok(())
     }
 

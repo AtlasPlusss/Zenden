@@ -16,8 +16,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACK_BRUSH, BeginPaint, COLOR_WINDOW, DIB_RGB_COLORS,
-    EndPaint, FillRect, GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SRCCOPY,
-    StretchDIBits,
+    EndPaint, FillRect, GetStockObject, HALFTONE, HBRUSH, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    SetBrushOrgEx, SetStretchBltMode, StretchDIBits,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
@@ -41,6 +41,8 @@ const SHARE_DISPLAY: usize = 111;
 const VIDEO_PROFILE: usize = 112;
 const VIDEO_STATS: usize = 113;
 const VIDEO_CURSOR: usize = 114;
+const SOURCE_LIST: usize = 115;
+const METRICS: usize = 116;
 const COMMAND: u32 = WM_APP + 1;
 const DISPLAY_CHANGED: u32 = WM_APP + 2;
 const TIMER: usize = 1;
@@ -193,14 +195,19 @@ impl UsbSetup {
                     430,
                     31,
                 )?,
-                field(
+                child(
                     w!("LISTBOX"),
                     w!(""),
-                    WS_TABSTOP | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOINTEGRALHEIGHT as u32),
-                    217,
-                    158,
-                    462,
-                    304,
+                    WS_TABSTOP
+                        | WS_VSCROLL
+                        | WINDOW_STYLE(
+                            (LBS_NOINTEGRALHEIGHT
+                                | LBS_OWNERDRAWFIXED
+                                | LBS_HASSTRINGS
+                                | LBS_NOTIFY) as u32,
+                        ),
+                    SOURCE_LIST,
+                    (217, 158, 462, 304),
                 )?,
                 child(
                     w!("BUTTON"),
@@ -336,6 +343,11 @@ impl UsbSetup {
     }
 }
 
+fn selected_source(list: HWND) -> bool {
+    // This child HWND belongs to the active UI thread.
+    unsafe { SendMessageW(list, LB_GETCURSEL, None, None).0 >= 0 }
+}
+
 fn window_text(window: HWND) -> String {
     let mut text = [0; 256];
     // Windows writes no more than the supplied space, including the terminator.
@@ -412,6 +424,14 @@ impl Window {
                             },
                         )?;
                     }
+                    self.update_controls();
+                }
+                return Ok(());
+            }
+            if command == SOURCE_LIST {
+                if setup.sources.is_some() && selected_source(setup.picker[1]) {
+                    self.controls("Origen seleccionado. Pulsa Transmitir selección.");
+                } else {
                     self.update_controls();
                 }
                 return Ok(());
@@ -732,6 +752,15 @@ impl Window {
                     if window_text(self.status) != "Viendo la pantalla del teléfono" {
                         self.controls("Viendo la pantalla del teléfono");
                     }
+                    let size = (frame.0.width, frame.0.height);
+                    if PREVIEW.with(|preview| {
+                        preview
+                            .borrow()
+                            .as_ref()
+                            .is_none_or(|(image, _)| (image.width, image.height) != size)
+                    }) {
+                        self.set_metrics(&format!("USB · {} × {}", size.0, size.1));
+                    }
                     self.show_preview(Some(frame));
                 }
             }
@@ -1019,10 +1048,7 @@ impl Window {
                 let _ = EnableWindow(
                     self.start,
                     if choosing {
-                        setup
-                            .sources
-                            .as_ref()
-                            .is_some_and(|sources| !sources.is_empty())
+                        selected_source(setup.picker[1])
                     } else {
                         offer_actions && ready && self.retiring.is_none()
                     },
@@ -1395,7 +1421,7 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             448,
             22,
             Some(hwnd),
-            None,
+            Some(HMENU(METRICS as *mut _)),
             Some(instance),
             None,
         )?;
@@ -1431,10 +1457,11 @@ extern "system" fn preview_proc(
         let dc = BeginPaint(hwnd, &mut paint);
         let mut client = RECT::default();
         if GetClientRect(hwnd, &mut client).is_ok() {
-            FillRect(dc, &client, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+            let background = HBRUSH(GetStockObject(BLACK_BRUSH).0);
             PREVIEW.with(|current| {
                 let mut current = current.borrow_mut();
                 let Some((image, captured)) = current.as_mut() else {
+                    FillRect(dc, &client, background);
                     return;
                 };
                 let width = image.width as i32;
@@ -1455,10 +1482,40 @@ extern "system" fn preview_proc(
                     .min(f64::from(client.bottom) / f64::from(height));
                 let draw_width = (f64::from(width) * scale) as i32;
                 let draw_height = (f64::from(height) * scale) as i32;
+                let x = (client.right - draw_width) / 2;
+                let y = (client.bottom - draw_height) / 2;
+                for bar in [
+                    RECT {
+                        bottom: y,
+                        ..client
+                    },
+                    RECT {
+                        top: y + draw_height,
+                        ..client
+                    },
+                    RECT {
+                        top: y,
+                        right: x,
+                        bottom: y + draw_height,
+                        ..client
+                    },
+                    RECT {
+                        top: y,
+                        left: x + draw_width,
+                        bottom: y + draw_height,
+                        ..client
+                    },
+                ] {
+                    FillRect(dc, &bar, background);
+                }
+                if (draw_width, draw_height) != (width, height) {
+                    SetStretchBltMode(dc, HALFTONE);
+                    let _ = SetBrushOrgEx(dc, 0, 0, None);
+                }
                 let rows = StretchDIBits(
                     dc,
-                    (client.right - draw_width) / 2,
-                    (client.bottom - draw_height) / 2,
+                    x,
+                    y,
                     draw_width,
                     draw_height,
                     0,
@@ -1494,6 +1551,12 @@ extern "system" fn window_proc(
     // Windows supplies a valid handle and arguments for this registered window proc.
     unsafe {
         match message {
+            WM_COMMAND
+                if wparam.0 & 0xffff == SOURCE_LIST && wparam.0 >> 16 == LBN_SELCHANGE as usize =>
+            {
+                let _ = PostMessageW(Some(hwnd), COMMAND, WPARAM(SOURCE_LIST), LPARAM(0));
+                LRESULT(0)
+            }
             WM_COMMAND
                 if wparam.0 >> 16 == 0
                     && matches!(

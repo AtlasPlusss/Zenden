@@ -46,6 +46,10 @@ profile, capture cursor setting and live USB sender diagnostics.
 3. To stop, click **Detener** in Windows or the sharing notification on Android.
    Approve a new Android capture request to start another session.
 
+Use both current builds to keep the phone preview in the correct orientation
+when the phone rotates in a sharing session. The Windows source list highlights
+the chosen source and enables **Transmitir selección** after selection.
+
 See the [wire contract](../docs/PROTOCOL.md#android-usb-preview).
 
 ## Play the Windows test sequence in the emulator

@@ -29,6 +29,7 @@ enum Session {
     Hd,
     Smooth,
     Phone,
+    PhoneResize,
 }
 pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
 
@@ -71,15 +72,23 @@ impl Target {
                 "En Android, toca Compartir con PC y acepta el permiso.",
             ));
         }
-        self.session = Session::Phone;
+        self.session = if self.capabilities & 4 != 0 {
+            Session::PhoneResize
+        } else {
+            Session::Phone
+        };
         Ok(self)
+    }
+
+    pub(crate) fn phone_resizes(self) -> bool {
+        matches!(self.session, Session::PhoneResize)
     }
 
     pub(crate) fn video_settings(self) -> Option<Settings> {
         match self.session {
             Session::Hd => Some(HD_SETTINGS),
             Session::Smooth => Some(SMOOTH_SETTINGS),
-            Session::Legacy | Session::Phone => None,
+            Session::Legacy | Session::Phone | Session::PhoneResize => None,
         }
     }
 
@@ -151,6 +160,7 @@ impl Target {
             Session::Hd => (b"ZDA2", b"receiver-hd", b"sender-hd"),
             Session::Smooth => (b"ZDA3", b"receiver-smooth", b"sender-smooth"),
             Session::Phone => (b"ZDA4", b"receiver-phone", b"sender-phone"),
+            Session::PhoneResize => (b"ZDA5", b"receiver-phone-resize", b"sender-phone-resize"),
         };
         hello[..4].copy_from_slice(version);
         // Only the filled nonce buffer is passed to the system RNG.

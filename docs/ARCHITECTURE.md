@@ -79,6 +79,9 @@ helper that stages the driver and holds the software-device handle. The helper
 watches the parent process and the session stop event. The Android screen-sharing service uses explicit
 MediaProjection consent and a foreground notification. Windows decodes the phone's
 AVC frames into a latest-only preview using the same authenticated ADB transport.
+The Android receiver keeps its Activity and video surface during rotation. The
+phone-sharing service can replace its encoder surface on the existing virtual
+display and notify Windows of a geometry change without replacing the USB session.
 The separate diagnostics use the Windows picker. This preview is built for owner acceptance on Windows
 and Android.
 

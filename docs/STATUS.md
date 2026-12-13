@@ -151,3 +151,8 @@ Windows rejected the embedded IddCx lab catalog with CERT_E_UNTRUSTEDROOT
 (0x800B0109); the lab root was absent from the machine trust store. Driver
 verification now runs before requesting elevation. Normal-PC acceptance needs
 a trusted driver package. Host trust and boot settings were left untouched.
+TASK-020 verified in the Android emulator that Windows playback survives two
+rotations and the phone share updates 720 × 1280 → 1280 × 720 → 720 × 1280
+on the same ADB forward. The Windows source list was checked with no choice
+and with an explicitly selected capture window. The host SetupAPI log still
+reports 0x800B0109 and no trusted Zenden IddCx package is installed.
