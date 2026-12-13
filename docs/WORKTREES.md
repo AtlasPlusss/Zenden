@@ -155,5 +155,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covers ADB discovery, private USB pairing, Windows presentation and
   immersive Android playback controls.
 
+## USB detail and Windows display map — TASK-017
+
+- Master Agent used the primary worktree on `fix/task-017-usb-video-quality` from
+  `develop` at `5d4c550` after PR #12.
+- Scope covers USB media negotiation, Windows capture and presentation, Android
+  decoding, and the protocol contract. Review and physical-phone acceptance are pending.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

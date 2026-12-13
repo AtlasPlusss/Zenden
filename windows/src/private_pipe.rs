@@ -13,8 +13,13 @@ pub(crate) const SETTINGS: Settings = Settings {
 pub(crate) const MAX_FRAME: usize = 256 * 1024;
 const MAGIC: [u8; 4] = *b"ZDP1";
 
-pub(crate) fn write_frame(writer: &mut impl Write, sequence: u64, bytes: &[u8]) -> io::Result<()> {
-    if !(1..=MAX_FRAME).contains(&bytes.len()) {
+pub(crate) fn write_frame(
+    writer: &mut impl Write,
+    sequence: u64,
+    bytes: &[u8],
+    max_frame: usize,
+) -> io::Result<()> {
+    if !(1..=max_frame).contains(&bytes.len()) {
         return Err(bad_frame(
             "Encoded frame size is outside the private pipe limit",
         ));
@@ -65,7 +70,7 @@ pub(crate) fn receive(
     let mut sequence = 0;
     let mut bytes = Vec::new();
     while read_frame(&mut reader, sequence, &mut bytes)? {
-        let timestamp = timestamp(sequence)?;
+        let timestamp = timestamp(sequence, SETTINGS)?;
         let nv12 = decoder.push(&bytes, timestamp).map_err(io::Error::other)?;
         sequence += 1;
         present(
@@ -80,10 +85,10 @@ pub(crate) fn receive(
     Ok(())
 }
 
-pub(crate) fn timestamp(sequence: u64) -> io::Result<i64> {
+pub(crate) fn timestamp(sequence: u64, settings: Settings) -> io::Result<i64> {
     i64::try_from(sequence)
         .ok()
-        .and_then(|frame| frame.checked_mul(SETTINGS.ticks()))
+        .and_then(|frame| frame.checked_mul(settings.ticks()))
         .ok_or_else(|| bad_frame("Private pipe timestamp overflow"))
 }
 
@@ -110,7 +115,7 @@ mod tests {
             let unit = encoder
                 .push(&nv12, 0, MAX_FRAME)
                 .map_err(io::Error::other)?;
-            write_frame(&mut writer, 0, &unit)
+            write_frame(&mut writer, 0, &unit, MAX_FRAME)
         });
         let mut count = 0;
         receive(reader, |sequence, image| {
@@ -134,7 +139,7 @@ mod tests {
         let mut buffer = Vec::new();
         assert!(!read_frame(&mut &[][..], 0, &mut buffer).unwrap());
         let mut packet = Vec::new();
-        write_frame(&mut packet, 0, &[1, 2]).unwrap();
+        write_frame(&mut packet, 0, &[1, 2], MAX_FRAME).unwrap();
         assert_eq!(
             read_frame(&mut &packet[..17], 0, &mut buffer)
                 .unwrap_err()

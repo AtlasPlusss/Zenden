@@ -20,13 +20,15 @@ internal class UsbPairing private constructor(private val path: File) : Closeabl
             throw IOException("Could not open USB pairing pipe", error)
         }
         val fresh = key ?: AndroidUsbProtocol.newKey()
+        val offer = fresh + AndroidUsbProtocol.HD_CAPABILITY
         try {
-            if (Os.write(pipe, fresh, 0, fresh.size) == fresh.size) {
+            if (Os.write(pipe, offer, 0, offer.size) == offer.size) {
                 key = fresh
             }
         } catch (error: ErrnoException) {
             if (error.errno != OsConstants.EPIPE) throw IOException("Could not provide USB key", error)
         } finally {
+            offer.fill(0)
             Os.close(pipe)
         }
     }

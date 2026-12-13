@@ -1,29 +1,44 @@
-use super::{START, STOP};
+use super::{NAV_SCREENS, NAV_SETTINGS, SEND, START, STOP, UsbSetup};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-const TEXT: COLORREF = COLORREF(0x00f6eee6);
-const MUTED: COLORREF = COLORREF(0x00c9b9a6);
-const INK: COLORREF = COLORREF(0x0028200e);
-const CARD: RECT = RECT {
-    left: 28,
-    top: 105,
-    right: 450,
-    bottom: 192,
-};
+const TEXT: COLORREF = COLORREF(0xfbf6f8);
+const MUTED: COLORREF = COLORREF(0xd1bfc9);
+const ACCENT: COLORREF = COLORREF(0xed5287);
+const OUTLINE: COLORREF = COLORREF(0xf78ac0);
+const INK: COLORREF = COLORREF(0x43202d);
+const BACKGROUND: COLORREF = COLORREF(0x261317);
+const SIDEBAR: COLORREF = COLORREF(0x211115);
+const PANEL: COLORREF = COLORREF(0x311a21);
+const BORDER: COLORREF = COLORREF(0x593849);
+const ACTIVE: COLORREF = COLORREF(0x9bdd38);
+const MAP: RECT = rect(182, 84, 714, 544);
+const DETAILS: RECT = rect(734, 84, 974, 544);
 
 thread_local! {
     static THEME: RefCell<Option<UsbTheme>> = const { RefCell::new(None) };
 }
 
 struct UsbTheme {
+    sidebar_label: HWND,
     card_label: HWND,
     card_status: HWND,
+    card_metrics: HWND,
+    fields: [HWND; 4],
+    picker: [HWND; 3],
+    ready: bool,
+    streaming: bool,
+    settings: bool,
+    choosing: bool,
     background: HBRUSH,
+    sidebar: HBRUSH,
     panel: HBRUSH,
     accent: HBRUSH,
     disabled: HBRUSH,
@@ -31,50 +46,59 @@ struct UsbTheme {
     stop: HBRUSH,
     body: HFONT,
     title: HFONT,
+    subtitle: HFONT,
 }
 
-pub(super) fn install(
-    buttons: [(HWND, i32, i32); 3],
-    heading: &[HWND; 3],
-    fields: &[HWND; 4],
-    status: HWND,
-    metrics: HWND,
-) {
+pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND, metrics: HWND) {
+    let heading = &setup.heading;
+    let fields = &setup.controls;
     // All HWNDs belong to this thread and stay alive until window destruction.
     unsafe {
         let theme = UsbTheme {
+            sidebar_label: heading[0],
             card_label: heading[2],
             card_status: status,
-            background: CreateSolidBrush(COLORREF(0x00221810)),
-            panel: CreateSolidBrush(COLORREF(0x0033261a)),
-            accent: CreateSolidBrush(COLORREF(0x00e6d57e)),
-            disabled: CreateSolidBrush(COLORREF(0x003c2c22)),
-            pressed: CreateSolidBrush(COLORREF(0x00b9ad62)),
-            stop: CreateSolidBrush(COLORREF(0x004b2c35)),
+            card_metrics: metrics,
+            fields: *fields,
+            picker: setup.picker,
+            ready: false,
+            streaming: false,
+            settings: false,
+            choosing: false,
+            background: CreateSolidBrush(BACKGROUND),
+            sidebar: CreateSolidBrush(SIDEBAR),
+            panel: CreateSolidBrush(PANEL),
+            accent: CreateSolidBrush(ACCENT),
+            disabled: CreateSolidBrush(COLORREF(0x442733)),
+            pressed: CreateSolidBrush(COLORREF(0xb9346c)),
+            stop: CreateSolidBrush(COLORREF(0x513044)),
             body: font(16, FW_MEDIUM.0 as i32),
-            title: font(33, FW_SEMIBOLD.0 as i32),
+            title: font(37, FW_BOLD.0 as i32),
+            subtitle: font(25, FW_BOLD.0 as i32),
         };
-        for (button, x, width) in buttons {
+        for (button, y) in buttons {
+            let _ = SetWindowPos(button, None, 750, y, 208, 43, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        for button in buttons
+            .map(|(button, _)| button)
+            .into_iter()
+            .chain(setup.nav)
+            .chain([setup.picker[2]])
+        {
             let style = GetWindowLongPtrW(button, GWL_STYLE);
             SetWindowLongPtrW(button, GWL_STYLE, (style & !0x0f) | (BS_OWNERDRAW as isize));
-            let _ = SetWindowPos(
-                button,
-                None,
-                x,
-                315,
-                width,
-                44,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
         }
         for control in heading
             .iter()
             .chain(fields)
+            .chain(&setup.picker)
             .copied()
             .chain([status, metrics])
         {
-            let font = if control == heading[0] {
+            let font = if control == heading[1] {
                 theme.title
+            } else if control == heading[0] || control == heading[2] {
+                theme.subtitle
             } else {
                 theme.body
             };
@@ -88,19 +112,19 @@ pub(super) fn install(
         let _ = SetWindowPos(
             status,
             None,
-            46,
-            146,
-            383,
-            40,
+            760,
+            145,
+            190,
+            82,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
         let _ = SetWindowPos(
             metrics,
             None,
-            28,
-            380,
-            420,
-            26,
+            760,
+            230,
+            190,
+            20,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
         THEME.with(|current| current.replace(Some(theme)));
@@ -124,8 +148,45 @@ unsafe fn font(size: i32, weight: i32) -> HFONT {
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             0,
-            w!("Segoe UI"),
+            w!("Segoe UI Variable Display"),
         )
+    }
+}
+
+pub(super) fn style_caption(hwnd: HWND) {
+    for (attribute, color) in [
+        (DWMWA_CAPTION_COLOR, BACKGROUND),
+        (DWMWA_TEXT_COLOR, TEXT),
+        (DWMWA_BORDER_COLOR, BORDER),
+    ] {
+        // The color lives through the call. Unsupported attributes leave the system frame in place.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                (&raw const color).cast(),
+                std::mem::size_of::<COLORREF>() as u32,
+            )
+        };
+    }
+}
+
+pub(super) fn set_state(hwnd: HWND, ready: bool, streaming: bool, settings: bool, choosing: bool) {
+    let changed = THEME.with(|current| {
+        let mut current = current.borrow_mut();
+        let Some(theme) = current.as_mut() else {
+            return false;
+        };
+        let changed = (theme.ready, theme.streaming, theme.settings, theme.choosing)
+            != (ready, streaming, settings, choosing);
+        theme.ready = ready;
+        theme.streaming = streaming;
+        theme.settings = settings;
+        theme.choosing = choosing;
+        changed
+    });
+    if changed {
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
 }
 
@@ -140,44 +201,41 @@ pub(super) fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
         // For these messages Windows supplies a paint DC or a live DRAWITEMSTRUCT.
         unsafe {
             match message {
-                WM_ERASEBKGND => {
-                    let dc = HDC(wparam.0 as *mut _);
-                    let mut rect = RECT::default();
-                    if GetClientRect(hwnd, &mut rect).is_ok() {
-                        FillRect(dc, &rect, theme.background);
-                        FillRect(dc, &CARD, theme.panel);
-                        FillRect(
-                            dc,
-                            &RECT {
-                                right: CARD.left + 3,
-                                ..CARD
-                            },
-                            theme.accent,
-                        );
+                WM_ERASEBKGND => Some(LRESULT(1)),
+                WM_PAINT => {
+                    let mut paint = PAINTSTRUCT::default();
+                    let dc = BeginPaint(hwnd, &mut paint);
+                    let mut client = RECT::default();
+                    if GetClientRect(hwnd, &mut client).is_ok() {
+                        theme.dashboard(dc, client);
                     }
-                    Some(LRESULT(1))
+                    let _ = EndPaint(hwnd, &paint);
+                    Some(LRESULT(0))
                 }
-                WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
+                WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                     let dc = HDC(wparam.0 as *mut _);
                     let control = HWND(lparam.0 as *mut _);
                     let on_panel = control == theme.card_label
                         || control == theme.card_status
-                        || message == WM_CTLCOLOREDIT;
-                    let _ = SetTextColor(dc, TEXT);
-                    let _ = SetBkMode(dc, OPAQUE);
-                    let _ = SetBkColor(
-                        dc,
-                        if on_panel {
-                            COLORREF(0x0033261a)
-                        } else {
-                            COLORREF(0x00221810)
-                        },
-                    );
-                    let brush = if on_panel {
-                        theme.panel
+                        || control == theme.card_metrics
+                        || theme.fields.contains(&control)
+                        || theme.picker.contains(&control);
+                    let on_sidebar = control == theme.sidebar_label;
+                    let (color, brush) = if on_panel {
+                        (PANEL, theme.panel)
+                    } else if on_sidebar {
+                        (SIDEBAR, theme.sidebar)
                     } else {
-                        theme.background
+                        (BACKGROUND, theme.background)
                     };
+                    let text = if control == theme.card_status || control == theme.card_metrics {
+                        MUTED
+                    } else {
+                        TEXT
+                    };
+                    let _ = SetTextColor(dc, text);
+                    let _ = SetBkMode(dc, OPAQUE);
+                    let _ = SetBkColor(dc, color);
                     Some(LRESULT(brush.0 as isize))
                 }
                 WM_DRAWITEM if lparam.0 != 0 => {
@@ -190,37 +248,165 @@ pub(super) fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
     })
 }
 
+const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
 impl UsbTheme {
+    fn dashboard(&self, dc: HDC, client: RECT) {
+        // Borrow the paint DC and restore its GDI objects before returning.
+        unsafe {
+            FillRect(dc, &client, self.background);
+            FillRect(dc, &rect(0, 0, 160, client.bottom), self.sidebar);
+
+            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let pen = SelectObject(dc, GetStockObject(DC_PEN));
+            let font = SelectObject(dc, self.body.into());
+            let _ = SetBkMode(dc, TRANSPARENT);
+            box_at(dc, rect(160, 0, 161, client.bottom), BORDER, BORDER, 0);
+            box_at(dc, rect(16, 22, 45, 51), ACCENT, ACCENT, 10);
+            let brand_font = SelectObject(dc, self.subtitle.into());
+            text_in(dc, "Z", rect(16, 19, 45, 50), TEXT);
+            SelectObject(dc, brand_font);
+
+            box_at(dc, DETAILS, PANEL, BORDER, 22);
+            box_at(dc, rect(750, 228, 958, 229), BORDER, BORDER, 0);
+            let dot = if self.ready { ACTIVE } else { MUTED };
+            box_at(dc, rect(938, 117, 947, 126), dot, dot, 9);
+            box_at(
+                dc,
+                MAP,
+                if self.settings || self.choosing {
+                    PANEL
+                } else {
+                    BACKGROUND
+                },
+                BORDER,
+                22,
+            );
+            if !self.settings && !self.choosing {
+                self.diagram(dc);
+            }
+            for object in [font, pen, brush] {
+                SelectObject(dc, object);
+            }
+        }
+    }
+
+    fn diagram(&self, dc: HDC) {
+        // The caller selected the stock brush, pen and body font.
+        unsafe {
+            for y in (106..532).step_by(18) {
+                for x in (204..703).step_by(18) {
+                    let _ = SetPixelV(dc, x, y, BORDER);
+                }
+            }
+
+            let link = if self.streaming {
+                OUTLINE
+            } else if self.ready {
+                ACCENT
+            } else {
+                BORDER
+            };
+            box_at(dc, rect(418, 291, 532, 293), link, link, 0);
+            box_at(dc, rect(447, 278, 504, 306), PANEL, link, 14);
+            text_in(
+                dc,
+                "USB",
+                rect(447, 278, 504, 306),
+                if self.ready { OUTLINE } else { MUTED },
+            );
+            box_at(dc, rect(207, 214, 418, 370), PANEL, BORDER, 18);
+            box_at(
+                dc,
+                rect(532, 232, 689, 352),
+                INK,
+                if self.ready { OUTLINE } else { BORDER },
+                18,
+            );
+
+            box_at(dc, rect(281, 241, 344, 284), OUTLINE, OUTLINE, 9);
+            box_at(dc, rect(284, 244, 341, 281), INK, INK, 6);
+            box_at(dc, rect(310, 284, 315, 294), OUTLINE, OUTLINE, 0);
+            box_at(dc, rect(295, 294, 330, 298), OUTLINE, OUTLINE, 3);
+            box_at(dc, rect(596, 245, 625, 291), OUTLINE, OUTLINE, 10);
+            box_at(dc, rect(598, 247, 623, 289), PANEL, PANEL, 8);
+            box_at(dc, rect(605, 251, 616, 253), OUTLINE, OUTLINE, 2);
+            let label_font = SelectObject(dc, self.subtitle.into());
+            text_in(dc, "PC", rect(212, 309, 418, 350), TEXT);
+            text_in(
+                dc,
+                "Android",
+                rect(532, 298, 689, 335),
+                if self.ready { TEXT } else { MUTED },
+            );
+            SelectObject(dc, label_font);
+        }
+    }
+
     fn button(&self, item: &DRAWITEMSTRUCT) {
         let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let primary = item.CtlID as usize == START;
-        let brush = if disabled {
+        let id = item.CtlID as usize;
+        let nav = matches!(id, NAV_SCREENS | NAV_SETTINGS);
+        let selected = id
+            == if self.settings {
+                NAV_SETTINGS
+            } else {
+                NAV_SCREENS
+            };
+        let primary = id == if self.choosing { START } else { SEND };
+        let brush = if nav && selected {
+            self.panel
+        } else if disabled && !nav {
             self.disabled
+        } else if nav {
+            self.sidebar
         } else if pressed {
             self.pressed
         } else if primary {
             self.accent
-        } else if item.CtlID as usize == STOP {
+        } else if id == STOP {
             self.stop
         } else {
             self.panel
         };
-        let foreground = if disabled {
-            MUTED
-        } else if primary || pressed {
-            INK
-        } else {
-            TEXT
-        };
+        let foreground = if disabled { MUTED } else { TEXT };
         // Restore the objects previously selected into the borrowed paint DC.
         unsafe {
             let dc = item.hDC;
+            FillRect(
+                dc,
+                &item.rcItem,
+                if nav { self.sidebar } else { self.panel },
+            );
             let old_brush = SelectObject(dc, brush.into());
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let outline = id == START && !primary && !disabled && !pressed;
+            let old_pen = SelectObject(dc, GetStockObject(if outline { DC_PEN } else { NULL_PEN }));
+            if outline {
+                SetDCPenColor(dc, BORDER);
+            }
             let old_font = SelectObject(dc, self.body.into());
             let rect = item.rcItem;
             let _ = RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, 16, 16);
+            if nav && selected {
+                FillRect(
+                    dc,
+                    &RECT {
+                        right: rect.left + 3,
+                        top: rect.top + 10,
+                        bottom: rect.bottom - 10,
+                        ..rect
+                    },
+                    self.accent,
+                );
+            }
             let _ = SetBkMode(dc, TRANSPARENT);
             let _ = SetTextColor(dc, foreground);
             let mut text = [0; 128];
@@ -248,10 +434,37 @@ impl UsbTheme {
     }
 }
 
+unsafe fn box_at(dc: HDC, r: RECT, fill: COLORREF, outline: COLORREF, radius: i32) {
+    // The caller has selected the stock DC brush and pen.
+    unsafe {
+        SetDCBrushColor(dc, fill);
+        SetDCPenColor(dc, outline);
+        if radius == 0 {
+            let _ = Rectangle(dc, r.left, r.top, r.right, r.bottom);
+        } else {
+            let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+        }
+    }
+}
+
+unsafe fn text_in(dc: HDC, text: &str, mut bounds: RECT, color: COLORREF) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        SetTextColor(dc, color);
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut bounds,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+}
+
 impl Drop for UsbTheme {
     fn drop(&mut self) {
         for object in [
             self.background.into(),
+            self.sidebar.into(),
             self.panel.into(),
             self.accent.into(),
             self.disabled.into(),
@@ -259,6 +472,7 @@ impl Drop for UsbTheme {
             self.stop.into(),
             self.body.into(),
             self.title.into(),
+            self.subtitle.into(),
         ] {
             let _ = unsafe { DeleteObject(object) };
         }

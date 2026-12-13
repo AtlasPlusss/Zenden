@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -39,8 +38,8 @@ impl Forward {
         Ok(Self { adb, serial, port })
     }
 
-    pub(crate) fn pairing_key(&self) -> io::Result<[u8; 16]> {
-        execute_bytes(
+    pub(crate) fn pairing(&self) -> io::Result<([u8; 16], bool)> {
+        let bytes = execute_bytes(
             &self.adb,
             &[
                 "-s",
@@ -50,12 +49,17 @@ impl Forward {
                 "com.zenden.receiver",
                 "head",
                 "-c",
-                "16",
+                "17",
                 "cache/zenden-usb-pairing",
             ],
-        )?
-        .try_into()
-        .map_err(|_| io::Error::other("Abre Zenden en Android y vuelve a intentar."))
+        )?;
+        let (key, hd) = match bytes.as_slice() {
+            [key @ .., 2] if key.len() == 16 => (key, true),
+            key => (key, false),
+        };
+        key.try_into()
+            .map(|key| (key, hd))
+            .map_err(|_| io::Error::other("Abre Zenden en Android y vuelve a intentar."))
     }
 }
 
@@ -143,7 +147,7 @@ fn adb_path() -> Option<PathBuf> {
         .flatten()
         .map(|sdk| PathBuf::from(sdk).join("platform-tools").join("adb.exe"))
         .chain(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_else(OsString::new))
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join("adb.exe")),
         )

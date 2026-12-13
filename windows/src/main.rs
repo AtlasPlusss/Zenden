@@ -27,11 +27,16 @@ mod virtual_display;
 #[cfg(windows)]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, pid, slot, nonce] = args.as_slice()
+        && mode == "--display-helper"
+    {
+        let code = virtual_display::run_helper(pid, slot, nonce)
+            .map_or_else(|error| error.code().0, |()| 0);
+        std::process::exit(code);
+    }
     let result = match args.as_slice() {
-        [] => desktop::run(desktop::Mode::AndroidSetup { extended: false }),
-        [mode] if mode == "--android-extend" => {
-            desktop::run(desktop::Mode::AndroidSetup { extended: true })
-        }
+        [] => desktop::run(desktop::Mode::AndroidSetup),
+        [mode] if mode == "--android-extend" => desktop::run(desktop::Mode::AndroidSetup),
         [mode] if mode == "--capture" => desktop::run(desktop::Mode::Capture),
         [mode] if mode == "--receive-local-pipe" => desktop::run(desktop::Mode::PrivateReceiver),
         [mode, port, slot] if mode == "--android-usb" => {

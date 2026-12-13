@@ -132,3 +132,12 @@ TASK-016 adds automatic USB discovery, ephemeral pairing through the Android
 debug app and a refreshed Windows interface. The Android receiver starts on
 open, enters immersive video playback and reveals controls on double-tap.
 The combined builds are ready for owner validation.
+TASK-017 adds a negotiated USB profile with a 1280 by 720 canvas and a nominal
+15 fps cadence. The Windows USB workspace places the display map in the center
+and the Android connection status and actions on the right. The violet workspace
+contains the source list, USB settings and cancellation controls. Windows
+elevation applies to a windowless driver and virtual-display helper. A native
+smoke check with simulated ADB verified discovery, inline settings, repeated
+source selection and cancellation on the same window handle. The synthetic 720p
+H.264 round-trip and Android debug build passed. Physical-phone playback and
+the elevated virtual-device flow on the lab target remain pending.

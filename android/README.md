@@ -12,14 +12,14 @@ repository root on Windows, build it with:
 
 1. Install the debug APK on Android. Connect by USB, enable USB debugging,
    and accept the phone's prompt for this PC. Open Zenden on both devices.
-2. When the PC reports the phone is ready, click **Compartir con USB** and
-   select an existing window or display. Zenden finds ADB from the Android SDK
-   or the Windows application path. The apps pair automatically when capture
-   starts.
+2. When the PC reports the phone is ready, click **Compartir pantalla**. Select
+   an existing window or display from the list in Zenden and click
+   **Transmitir selección**. Zenden finds ADB from the Android SDK or the
+   Windows application path and pairs automatically.
 3. For an independent display, click **Extender escritorio** and approve the
-   Windows administrator prompt. In the elevated Zenden window, click
-   **Añadir pantalla**. Use **Extend** in Windows Display settings,
-   then click **Elegir pantalla** in Zenden and select the added monitor.
+   Windows administrator prompt. The source list opens in the same Zenden
+   window. If the list is empty, use **Win + P → Extender** and click
+   **Actualizar lista**. Select the added display and click **Transmitir selección**.
 4. On Android, double-tap the video to show **Rellenar pantalla**,
    **Volver al vídeo**, or **Salir de la transmisión**. You can also click
    **Detener** on Windows. In extended mode, Windows removes the session's
@@ -27,13 +27,15 @@ repository root on Windows, build it with:
 
 Extended mode requires a test Windows target that accepts the IddCx driver's
 test signature. A handoff EXE built with `ZENDEN_TEST_DRIVER` stages the embedded
-package when you click **Añadir pantalla**. The environment variable points to
+package when you click **Extender escritorio**. The environment variable points to
 the signed driver folder with the sample's license. See the [IddCx lab](../docs/IDDCX-LAB.md#prepare-a-signed-test-package)
 for the driver setup on the test target.
 
-For a second device, open another Zenden window and use **Pantalla 2**. With
-multiple Android devices attached, enter the desired device's serial in each
-window. The preview uses a 448 × 256 H.264 canvas. See the [wire contract](../docs/PROTOCOL.md#android-usb-preview).
+Each workspace currently handles one device. To run a second device, open
+another instance and set the display number to 2 in **Ajustes**. With multiple
+phones connected, enter the desired USB serial in **Ajustes** for each instance.
+Current builds negotiate a 720p USB stream automatically. See the
+[wire contract](../docs/PROTOCOL.md#android-usb-preview).
 
 ## Play the Windows test sequence in the emulator
 

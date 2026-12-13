@@ -10,7 +10,18 @@ use windows::core::{Error, Interface, Result};
 
 pub(crate) const WIDTH: usize = 448;
 pub(crate) const HEIGHT: usize = 256;
-const INTERVAL: Duration = Duration::from_millis(125);
+#[derive(Clone, Copy)]
+pub(crate) struct Profile {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) interval: Duration,
+}
+
+pub(crate) const DEFAULT_PROFILE: Profile = Profile {
+    width: WIDTH,
+    height: HEIGHT,
+    interval: Duration::from_millis(125),
+};
 
 pub(crate) struct Image {
     pub(crate) width: usize,
@@ -25,10 +36,11 @@ pub(crate) struct Readback {
     size: SizeInt32,
     pending: Option<Instant>,
     next_copy: Instant,
+    profile: Profile,
 }
 
 impl Readback {
-    pub(crate) fn new(device: ID3D11Device, size: SizeInt32) -> Result<Self> {
+    pub(crate) fn new(device: ID3D11Device, size: SizeInt32, profile: Profile) -> Result<Self> {
         // Windows Graphics Capture can also use the device. Enable runtime protection
         // before starting its session. Our own context operations are serialized as well.
         let context = unsafe { device.GetImmediateContext()? };
@@ -41,6 +53,7 @@ impl Readback {
             size,
             pending: None,
             next_copy: Instant::now(),
+            profile,
         })
     }
 
@@ -60,7 +73,7 @@ impl Readback {
         // The frame keeps the source surface alive through the copy submission.
         let texture = unsafe { access.GetInterface::<ID3D11Texture2D>()? };
         self.submit(&texture, now)?;
-        self.next_copy = now + INTERVAL;
+        self.next_copy = now + self.profile.interval;
         Ok(())
     }
 
@@ -148,7 +161,7 @@ impl Readback {
             let extent = (height - 1) * stride + width * 4;
             // D3D guarantees the mapped texture rows and row pitch until Unmap.
             let bytes = unsafe { std::slice::from_raw_parts(mapping.pData.cast::<u8>(), extent) };
-            Ok(downsample(bytes, width, height, stride))
+            Ok(downsample(bytes, width, height, stride, self.profile))
         } else {
             Err(Error::new(E_FAIL, "Invalid mapped preview texture"))
         };
@@ -158,17 +171,32 @@ impl Readback {
     }
 }
 
-fn downsample(source: &[u8], width: usize, height: usize, stride: usize) -> Image {
-    let (out_width, out_height) = if width <= WIDTH && height <= HEIGHT {
+fn downsample(
+    source: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    profile: Profile,
+) -> Image {
+    let Profile {
+        width: max_width,
+        height: max_height,
+        ..
+    } = profile;
+    let (out_width, out_height) = if width <= max_width && height <= max_height {
         (width, height)
-    } else if width * HEIGHT >= height * WIDTH {
-        (WIDTH, (height * WIDTH / width).max(1))
+    } else if width * max_height >= height * max_width {
+        (max_width, (height * max_width / width).max(1))
     } else {
-        ((width * HEIGHT / height).max(1), HEIGHT)
+        ((width * max_height / height).max(1), max_height)
     };
     let mut pixels = vec![0; out_width * out_height * 4];
     for (y, row) in pixels.chunks_exact_mut(out_width * 4).enumerate() {
         let source_row = y * height / out_height * stride;
+        if width == out_width {
+            row.copy_from_slice(&source[source_row..source_row + row.len()]);
+            continue;
+        }
         for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
             let offset = source_row + x * width / out_width * 4;
             pixel.copy_from_slice(&source[offset..offset + 4]);
@@ -188,14 +216,20 @@ mod tests {
     #[test]
     fn preview_uses_row_pitch_and_preserves_top_down_order() {
         let source = [1, 2, 3, 255, 99, 99, 99, 99, 4, 5, 6, 255];
-        let image = downsample(&source, 1, 2, 8);
+        let image = downsample(&source, 1, 2, 8, DEFAULT_PROFILE);
         assert_eq!((image.width, image.height), (1, 2));
         assert_eq!(image.pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
     #[test]
     fn portrait_preview_remains_bounded_and_keeps_its_aspect_ratio() {
-        let image = downsample(&vec![0; 540 * 1080 * 4], 540, 1080, 540 * 4);
+        let image = downsample(
+            &vec![0; 540 * 1080 * 4],
+            540,
+            1080,
+            540 * 4,
+            DEFAULT_PROFILE,
+        );
         assert_eq!((image.width, image.height), (128, 256));
         assert_eq!(image.pixels.len(), 128 * 256 * 4);
     }
@@ -225,7 +259,7 @@ mod tests {
             Width: 2,
             Height: 2,
         };
-        let mut reader = Readback::new(device.clone(), size)?;
+        let mut reader = Readback::new(device.clone(), size, DEFAULT_PROFILE)?;
         let bytes = [1u8, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
         let desc = D3D11_TEXTURE2D_DESC {
             Width: 2,
