@@ -2,6 +2,8 @@ package com.zenden.receiver
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
@@ -9,6 +11,7 @@ import android.widget.PopupMenu
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.GestureDetector
@@ -23,6 +26,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
@@ -32,7 +36,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
-    private lateinit var home: LinearLayout
+    private lateinit var home: ScrollView
     private lateinit var menu: LinearLayout
     private lateinit var touch: View
     private lateinit var status: TextView
@@ -92,39 +96,67 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         }
         root.addView(touch, FrameLayout.LayoutParams(-1, -1))
 
-        home = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(13, 24, 33))
+        home = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            setBackgroundColor(Palette.background)
         }
         root.addView(home, FrameLayout.LayoutParams(-1, -1))
-        home.addView(text("Zenden", 34f, bold = true))
-        status = text("Conecta el teléfono al PC por USB y abre Zenden en Windows.", 16f).apply {
-            setTextColor(Color.rgb(167, 191, 207))
-            setPadding(dp(24), dp(14), dp(24), dp(16))
+        val holder = FrameLayout(this)
+        home.addView(holder, FrameLayout.LayoutParams(-1, -2))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = rounded(Palette.panel, 24, Palette.outline)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
         }
-        home.addView(status)
+        holder.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        holder.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val width = minOf(right - left, dp(420))
+            if (width > 0 && card.layoutParams.width != width) {
+                card.layoutParams = FrameLayout.LayoutParams(width, -2, Gravity.CENTER)
+            }
+        }
+
+        val brand = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val mark = text("Z", 24f, bold = true).apply {
+            background = rounded(Palette.accent, 12)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        brand.addView(mark, LinearLayout.LayoutParams(dp(43), dp(43)))
+        brand.addView(text("Zenden", 30f, bold = true), LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = dp(11)
+        })
+        card.addView(brand)
+        status = text("Conecta el teléfono al PC por USB y abre Zenden en Windows.", 16f).apply {
+            setTextColor(Palette.muted)
+            setPadding(dp(8), dp(17), dp(8), dp(19))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        card.addView(status)
         pairing = text("", 16f).apply {
             visibility = View.GONE
             setTypeface(Typeface.MONOSPACE)
             setTextIsSelectable(true)
         }
-        home.addView(pairing)
-        listen = button("Conectar por USB") {
+        card.addView(pairing)
+        listen = button("Conectar por USB", primary = true) {
             if (session != null) stopSession("Desconectado. Puedes volver a conectar.")
             else {
                 listenOnOpen = true
                 startSession(Mode.USB)
             }
         }
-        home.addView(listen)
+        card.addView(listen)
         options = button("Opciones") {
             PopupMenu(this, options).apply {
                 menu.add("Probar patrón").setOnMenuItemClickListener { switchMode(Mode.PATTERN); true }
                 menu.add("Enlace manual").setOnMenuItemClickListener { switchMode(Mode.MANUAL); true }
             }.show()
         }
-        home.addView(options)
         share = button("Compartir con PC") {
             if (sharing || PhoneShareService.active) {
                 stopService(Intent(this, PhoneShareService::class.java))
@@ -135,12 +167,13 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                 startActivityForResult(manager.createScreenCaptureIntent(), 41)
             }
         }
-        home.addView(share)
+        card.addView(share)
+        card.addView(options)
 
         menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = rounded(Color.rgb(19, 34, 45), 20)
+            background = rounded(Palette.panel, 20, Palette.outline)
             visibility = View.GONE
         }
         root.addView(menu, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -156,7 +189,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val safe = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            home.setPadding(safe.left + dp(16), safe.top + dp(12), safe.right + dp(16), safe.bottom + dp(12))
+            home.setPadding(safe.left + dp(20), safe.top + dp(16), safe.right + dp(20), safe.bottom + dp(16))
             menu.setPadding(safe.left + dp(16), dp(16), safe.right + dp(16), safe.bottom + dp(12))
             insets
         }
@@ -357,6 +390,13 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Rotation relays out the preview while retaining its Surface and USB session.
+        root.requestLayout()
+        root.post { layoutVideo() }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
         startIfReady()
@@ -389,13 +429,23 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun button(label: String, action: () -> Unit) = Button(this).apply {
+    private fun button(label: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
         textSize = 15f
-        setTextColor(Color.WHITE)
-        background = rounded(Color.rgb(35, 62, 77), 12)
-        layoutParams = LinearLayout.LayoutParams(dp(232), dp(48)).apply { topMargin = dp(8) }
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(Palette.muted, Palette.text),
+        ))
+        background = RippleDrawable(
+            ColorStateList.valueOf(Palette.ripple),
+            rounded(if (primary) Palette.accent else Palette.button, 12, if (primary) null else Palette.outline),
+            null,
+        )
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        minimumHeight = dp(48)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
         setOnClickListener { action() }
     }
 
@@ -403,13 +453,25 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         text = value
         textSize = size
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
+        setTextColor(Palette.text)
         if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
     }
 
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+    private fun rounded(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+
+    private object Palette {
+        val background = 0xff171326.toInt()
+        val panel = 0xff211a31.toInt()
+        val button = 0xff332744.toInt()
+        val outline = 0xff493859.toInt()
+        val accent = 0xff8650e8.toInt()
+        val text = 0xfff8f6fb.toInt()
+        val muted = 0xffc9bfd1.toInt()
+        val ripple = 0x33f8f6fb
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

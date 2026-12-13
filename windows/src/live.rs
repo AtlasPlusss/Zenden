@@ -72,15 +72,7 @@ impl Worker {
                 let mut stream = target.connect()?;
                 let mut header = [0; 8];
                 stream.read_exact(&mut header)?;
-                let width =
-                    u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-                let height =
-                    u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
-                match (width, height) {
-                    (HD_WIDTH, HD_HEIGHT) => decode_phone::<HD_WIDTH, HD_HEIGHT>(mailbox, stream),
-                    (HD_HEIGHT, HD_WIDTH) => decode_phone::<HD_HEIGHT, HD_WIDTH>(mailbox, stream),
-                    _ => Err(failure("El teléfono envió un formato de vídeo inválido.")),
-                }
+                decode_phone(mailbox, stream, header, target.phone_resizes())
             },
             None,
         )
@@ -313,16 +305,32 @@ fn encode_pipe<const W: usize, const H: usize>(
     }
 }
 
-fn decode_phone<const W: usize, const H: usize>(
+fn phone_settings(header: [u8; 8]) -> Result<Settings> {
+    let width = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let height = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if ![width, height]
+        .into_iter()
+        .all(|side| (160..=HD_WIDTH).contains(&side) && side.is_multiple_of(16))
+        || width.min(height) > HD_HEIGHT
+    {
+        return Err(failure("El teléfono envió un formato de vídeo inválido."));
+    }
+    Ok(Settings {
+        width,
+        height,
+        ..SMOOTH_SETTINGS
+    })
+}
+
+fn decode_phone(
     mailbox: &Mailbox,
     mut reader: impl Read,
+    header: [u8; 8],
+    resizes: bool,
 ) -> Result<()> {
-    use crate::codec::{StreamDecoder, convert_nv12};
-    let settings = Settings {
-        width: W,
-        height: H,
-        ..SMOOTH_SETTINGS
-    };
+    use crate::codec::{StreamDecoder, convert_nv12_sized};
+    use private_pipe::Record;
+    let mut settings = phone_settings(header)?;
     let mut decoder = StreamDecoder::new(settings)?;
     let mut sequence = 0;
     let mut bytes = Vec::new();
@@ -335,28 +343,34 @@ fn decode_phone<const W: usize, const H: usize>(
         {
             return Ok(());
         }
-        let Some(size) =
-            private_pipe::read_record(&mut reader, sequence, &mut bytes, HD_MAX_FRAME)?
-        else {
-            return Err(failure("El teléfono dejó de compartir."));
-        };
-        if size == 0 {
-            continue;
+        let record =
+            private_pipe::read_record(&mut reader, sequence, &mut bytes, HD_MAX_FRAME, resizes)?;
+        match record {
+            None => return Err(failure("El teléfono dejó de compartir.")),
+            Some(Record::Format(dimensions)) => {
+                settings = phone_settings(dimensions)?;
+                decoder = StreamDecoder::new(settings)?;
+            }
+            Some(Record::Video(0)) => {}
+            Some(Record::Video(_)) => {
+                let time = private_pipe::timestamp(sequence, settings)?;
+                sequence += 1;
+                if let Some(frame) = decoder.push_latest(&bytes, time)? {
+                    let image = Image {
+                        width: settings.width,
+                        height: settings.height,
+                        pixels: convert_nv12_sized(frame, settings.width, settings.height),
+                    };
+                    let mut queue = mailbox
+                        .0
+                        .lock()
+                        .map_err(|_| failure("Codec queue failed"))?;
+                    if queue.output.replace((image, Instant::now())).is_some() {
+                        queue.replaced += 1;
+                    }
+                }
+            }
         }
-        let time = private_pipe::timestamp(sequence, settings)?;
-        let image = Image {
-            width: W,
-            height: H,
-            pixels: convert_nv12::<W, H>(decoder.push(&bytes, time)?),
-        };
-        let mut queue = mailbox
-            .0
-            .lock()
-            .map_err(|_| failure("Codec queue failed"))?;
-        if queue.output.replace((image, Instant::now())).is_some() {
-            queue.replaced += 1;
-        }
-        sequence += 1;
     }
 }
 

@@ -8,7 +8,8 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".PhoneShareService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
-        <activity android:name=".ReceiverActivity" android:exported="true">
+        <activity android:name=".ReceiverActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

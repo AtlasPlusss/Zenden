@@ -151,6 +151,15 @@ emulator receiver is a parallel interoperability diagnostic.
   error code. Support embedding a signed deployment package.
 - Confirm regular-PC extension after a trusted package is available.
 
+## TASK-020 — Keep USB video active during rotation and polish both interfaces
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW. Branch
+  `fix/task-020-rotation-video-polish` from `develop` at `2a5e887`.
+- Preserve Windows playback on Android when the phone rotates. Update Android's
+  encoder and the Windows preview geometry without reconnecting a phone share.
+- Match the desktop's violet palette on Android and clearly mark the selected
+  source in Windows. Require a selection before enabling transmission.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

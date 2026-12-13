@@ -209,6 +209,27 @@ impl StreamDecoder {
         })
     }
 
+    pub(crate) fn push_latest(&mut self, bytes: &[u8], timestamp: i64) -> Result<Option<&[u8]>> {
+        self.transform
+            .input(&sample_with_bytes(bytes, timestamp, self.settings.ticks())?)?;
+        let mut latest = None;
+        // AVC hardware encoders can deliver pictures that the decoder buffers
+        // until subsequent input. Present only the most recent decoded picture.
+        for _ in 0..16 {
+            match self.transform.output()? {
+                Some(frame) => latest = Some(frame),
+                None => {
+                    if let Some(frame) = latest {
+                        copy_decoded(&frame, &mut self.pixels)?;
+                        return Ok(Some(&self.pixels));
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+        Err(failure("Decoder returned too many pending pictures"))
+    }
+
     pub(crate) fn push(&mut self, bytes: &[u8], timestamp: i64) -> Result<&[u8]> {
         self.transform
             .input(&sample_with_bytes(bytes, timestamp, self.settings.ticks())?)?;
@@ -518,10 +539,14 @@ pub(crate) fn convert_bgra<const WIDTH: usize, const HEIGHT: usize>(bgra: &[u8],
 
 #[allow(dead_code)]
 pub(crate) fn convert_nv12<const WIDTH: usize, const HEIGHT: usize>(nv12: &[u8]) -> Vec<u8> {
-    let (luma, chroma) = nv12.split_at(WIDTH * HEIGHT);
-    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    convert_nv12_sized(nv12, WIDTH, HEIGHT)
+}
+
+pub(crate) fn convert_nv12_sized(nv12: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let (luma, chroma) = nv12.split_at(width * height);
+    let mut pixels = vec![0; width * height * 4];
     for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let uv = (index / WIDTH / 2) * WIDTH + ((index % WIDTH) & !1);
+        let uv = (index / width / 2) * width + ((index % width) & !1);
         let u = i32::from(chroma[uv]) - 128;
         let v = i32::from(chroma[uv + 1]) - 128;
         let y = 298 * (i32::from(luma[index]) - 16).max(0);

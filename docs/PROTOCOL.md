@@ -105,6 +105,15 @@ service sends two unsigned 32-bit big-endian fields, width and height (1280 ×
 is 512 KiB per access unit. The displayed frames and queues are bounded on both
 hosts.
 
+Bit 2 of the capability mask advertises phone format changes. ZDA5 authenticates
+with the labels receiver-phone-resize and sender-phone-resize. Its initial width
+and height are followed by standard ZDP1 records. A ZDR1 header carries the next
+expected sequence and an eight-byte width and height payload in the same
+big-endian format. It consumes no sequence. The next encoded frame includes
+fresh H.264 configuration and a key frame. Dimensions are multiples of 16 within
+160–1280 per side, with a short side of at most 720 pixels. The same USB socket
+and Android capture consent cover the entire session.
+
 The first access unit contains the decoder configuration. A header with payload
 length zero and the next expected sequence is an idle heartbeat. It consumes no
 sequence number and lets both sides detect a disconnected sender during a static

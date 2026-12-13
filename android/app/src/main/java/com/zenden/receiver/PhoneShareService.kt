@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -35,6 +36,19 @@ internal class PhoneShareService : Service() {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var connection: Socket? = null
     private var projection: MediaProjection? = null
+    @Volatile private var capturedSize: VideoSize? = null
+
+    private data class VideoSize(val width: Int, val height: Int) {
+        fun fit(): VideoSize {
+            val portrait = width < height
+            val maxWidth = if (portrait) AndroidUsbProtocol.HD_HEIGHT else AndroidUsbProtocol.HD_WIDTH
+            val maxHeight = if (portrait) AndroidUsbProtocol.HD_WIDTH else AndroidUsbProtocol.HD_HEIGHT
+            val scale = minOf(maxWidth.toDouble() / width, maxHeight.toDouble() / height)
+            return VideoSize(aligned(width * scale), aligned(height * scale))
+        }
+
+        private fun aligned(pixels: Double): Int = (pixels.toInt() / 16 * 16).coerceAtLeast(160)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,6 +73,10 @@ internal class PhoneShareService : Service() {
                 ?: throw IllegalStateException("MediaProjection permission was unavailable")
             session.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() { stopSelf() }
+
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    if (width > 0 && height > 0) capturedSize = VideoSize(width, height)
+                }
             }, Handler(Looper.getMainLooper()))
             projection = session
             active = true
@@ -81,6 +99,11 @@ internal class PhoneShareService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT < 34) capturedSize = null
     }
 
     override fun onDestroy() {
@@ -112,7 +135,7 @@ internal class PhoneShareService : Service() {
             listener.reuseAddress = true
             listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
             listener.soTimeout = 200
-            UsbPairing.open(cacheDir, capability = 2).use { pairing ->
+            UsbPairing.open(cacheDir, capability = 6).use { pairing ->
                 val deadline = System.nanoTime() + 90_000_000_000L
                 while (!stopped && System.nanoTime() < deadline) {
                     pairing.offer()
@@ -125,13 +148,13 @@ internal class PhoneShareService : Service() {
                         val key = pairing.key ?: return@connectionScope
                         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 128 * 1024))
                         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                        try {
+                        val mode = try {
                             AndroidUsbProtocol.authenticate(input, output, key, sendPhone = true)
                         } catch (_: IOException) {
                             return@connectionScope
                         }
                         pairing.consume()
-                        stream(projection, output)
+                        stream(projection, output, mode == AndroidUsbProtocol.Mode.PHONE_RESIZE)
                         return
                     }
                 }
@@ -139,65 +162,114 @@ internal class PhoneShareService : Service() {
         }
     }
 
-    private fun stream(projection: MediaProjection, output: DataOutputStream) {
-        val portrait = resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
-        val width = if (portrait) AndroidUsbProtocol.HD_HEIGHT else AndroidUsbProtocol.HD_WIDTH
-        val height = if (portrait) AndroidUsbProtocol.HD_WIDTH else AndroidUsbProtocol.HD_HEIGHT
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = encoder.createInputSurface()
-            try {
-                encoder.start()
-                val display = projection.createVirtualDisplay("Zenden USB", width, height,
-                    resources.displayMetrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    surface, null, null) ?: throw IOException("Could not create the projection display")
-                try {
-                    output.writeInt(width)
-                    output.writeInt(height)
-                    output.flush()
-                    sendUnits(encoder, output)
-                } finally {
-                    display.release()
-                }
-            } finally {
-                surface.release()
+    private fun displaySize(adaptive: Boolean): VideoSize {
+        if (adaptive) {
+            capturedSize?.let { return it.fit() }
+            val metrics = resources.displayMetrics
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return VideoSize(metrics.widthPixels, metrics.heightPixels).fit()
             }
-        } finally {
-            encoder.release()
+        }
+        return if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            VideoSize(AndroidUsbProtocol.HD_WIDTH, AndroidUsbProtocol.HD_HEIGHT)
+        } else {
+            VideoSize(AndroidUsbProtocol.HD_HEIGHT, AndroidUsbProtocol.HD_WIDTH)
         }
     }
 
-    private fun sendUnits(encoder: MediaCodec, output: DataOutputStream) {
+    private fun stream(projection: MediaProjection, output: DataOutputStream, adaptive: Boolean) {
+        var display: VirtualDisplay? = null
+        var sequence = 0L
+        var first = true
+        try {
+            while (!stopped) {
+                val size = displaySize(adaptive)
+                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                try {
+                    encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    val surface = encoder.createInputSurface()
+                    try {
+                        encoder.start()
+                        val dpi = resources.displayMetrics.densityDpi
+                        val existing = display
+                        if (existing == null) {
+                            display = projection.createVirtualDisplay("Zenden USB", size.width, size.height,
+                                dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+                                ?: throw IOException("Could not create the projection display")
+                        } else {
+                            // One VirtualDisplay and one consent token per projection session.
+                            existing.resize(size.width, size.height, dpi)
+                            existing.surface = surface
+                        }
+                        if (first) {
+                            output.writeInt(size.width)
+                            output.writeInt(size.height)
+                            output.flush()
+                            first = false
+                        } else {
+                            AndroidUsbProtocol.writeFormat(output, sequence, size.width, size.height)
+                        }
+                        sequence = sendUnits(encoder, output, sequence) {
+                            adaptive && displaySize(adaptive) != size
+                        }
+                    } finally {
+                        display?.surface = null
+                        surface.release()
+                    }
+                } finally {
+                    encoder.release()
+                }
+            }
+        } finally {
+            display?.release()
+        }
+    }
+
+    private fun sendUnits(
+        encoder: MediaCodec,
+        output: DataOutputStream,
+        firstSequence: Long,
+        sizeChanged: () -> Boolean,
+    ): Long {
         val info = MediaCodec.BufferInfo()
         val payload = ByteArray(AndroidUsbProtocol.HD_MAX_UNIT)
-        var sequence = 0L
+        var sequence = firstSequence
         var config = ByteArray(0)
         var lastWrite = System.nanoTime()
-        while (!stopped) {
+        while (!stopped && !sizeChanged()) {
             val index = encoder.dequeueOutputBuffer(info, 20_000)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = encoder.outputFormat
                 config = configBytes(format.getByteBuffer("csd-0")) + configBytes(format.getByteBuffer("csd-1"))
             } else if (index >= 0) {
                 try {
-                    if (info.size == 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) continue
-                    if (sequence == 0L && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0) continue
-                    val prefix = if (sequence == 0L) config else ByteArray(0)
-                    if (info.size > payload.size - prefix.size) throw IOException("H.264 unit exceeds USB bound")
                     val buffer = encoder.getOutputBuffer(index) ?: throw IOException("Missing H.264 output")
+                    if (info.size == 0) continue
                     buffer.position(info.offset)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                        if (config.isEmpty() && info.size <= 64 * 1024) {
+                            config = ByteArray(info.size).also { buffer.get(it) }
+                        }
+                        continue
+                    }
+                    val first = sequence == firstSequence
+                    if (first && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0) continue
+                    val prefixSize = if (first) config.size else 0
+                    if (info.size > payload.size - prefixSize) throw IOException("H.264 unit exceeds USB bound")
                     buffer.get(payload, 0, info.size)
-                    AndroidUsbProtocol.writeHeader(output, sequence++, prefix.size + info.size)
-                    output.write(prefix)
+                    AndroidUsbProtocol.writeHeader(output, sequence++, prefixSize + info.size)
+                    if (first) output.write(config)
                     output.write(payload, 0, info.size)
                     output.flush()
                     lastWrite = System.nanoTime()
@@ -211,6 +283,7 @@ internal class PhoneShareService : Service() {
                 lastWrite = System.nanoTime()
             }
         }
+        return sequence
     }
 
     private fun configBytes(buffer: ByteBuffer?): ByteArray =

@@ -176,5 +176,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covers signature preflight, packaging and the Windows extension error.
   End-to-end extension depends on an approved target and trusted package.
 
+## USB rotation and interface polish — TASK-020
+
+- Master Agent used the primary worktree on `fix/task-020-rotation-video-polish`
+  from `develop` at `2a5e887` after PR #15.
+- Scope covers Android configuration changes and visual design, Windows source
+  selection and rendering, and the negotiated phone geometry record.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

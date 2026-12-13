@@ -1,4 +1,4 @@
-use super::{NAV_SCREENS, NAV_SETTINGS, PHONE, SHARE_WINDOW, START, STOP, UsbSetup};
+use super::{NAV_SCREENS, NAV_SETTINGS, PHONE, SHARE_WINDOW, SOURCE_LIST, START, STOP, UsbSetup};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -149,6 +149,12 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             20,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
+        let _ = SendMessageW(
+            setup.picker[1],
+            LB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(48)),
+        );
         THEME.with(|current| current.replace(Some(theme)));
     }
 }
@@ -278,7 +284,12 @@ pub(super) fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
                     Some(LRESULT(brush.0 as isize))
                 }
                 WM_DRAWITEM if lparam.0 != 0 => {
-                    theme.button(&*(lparam.0 as *const DRAWITEMSTRUCT));
+                    let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                    if item.CtlID as usize == SOURCE_LIST {
+                        theme.source_row(item);
+                    } else {
+                        theme.button(item);
+                    }
                     Some(LRESULT(1))
                 }
                 _ => None,
@@ -372,6 +383,72 @@ impl UsbTheme {
             let label_font = SelectObject(dc, self.subtitle.into());
             text_in(dc, "PC", rect(212 + x, 309, 418 + x, 350), TEXT);
             SelectObject(dc, label_font);
+        }
+    }
+
+    fn source_row(&self, item: &DRAWITEMSTRUCT) {
+        // The list owns its strings and Windows supplies a clipped row DC.
+        unsafe {
+            let dc = item.hDC;
+            let bounds = item.rcItem;
+            FillRect(dc, &bounds, self.panel);
+            if item.itemID == u32::MAX {
+                return;
+            }
+            let index = Some(WPARAM(item.itemID as usize));
+            let len = SendMessageW(item.hwndItem, LB_GETTEXTLEN, index, None).0;
+            if !(0..=320).contains(&len) {
+                return;
+            }
+            let mut text = vec![0; len as usize + 1];
+            if SendMessageW(
+                item.hwndItem,
+                LB_GETTEXT,
+                index,
+                Some(LPARAM(text.as_mut_ptr() as isize)),
+            )
+            .0 < 0
+            {
+                return;
+            }
+            let active = item.itemState.0 & ODS_SELECTED.0 != 0;
+            let focus = item.itemState.0 & ODS_FOCUS.0 != 0;
+            let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let pen = SelectObject(dc, GetStockObject(DC_PEN));
+            let font = SelectObject(dc, self.body.into());
+            let row = rect(
+                bounds.left + 4,
+                bounds.top + 3,
+                bounds.right - 4,
+                bounds.bottom - 3,
+            );
+            box_at(
+                dc,
+                row,
+                if active { INK } else { BACKGROUND },
+                if active || focus { OUTLINE } else { BORDER },
+                12,
+            );
+            let mut label = rect(row.left + 12, row.top, row.right - 37, row.bottom);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, if active { TEXT } else { MUTED });
+            DrawTextW(
+                dc,
+                &mut text[..len as usize],
+                &mut label,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            if active {
+                text_in(
+                    dc,
+                    "✓",
+                    rect(row.right - 34, row.top, row.right - 8, row.bottom),
+                    OUTLINE,
+                );
+            }
+            for object in [font, pen, brush] {
+                SelectObject(dc, object);
+            }
         }
     }
 
