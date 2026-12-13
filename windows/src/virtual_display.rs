@@ -33,6 +33,9 @@ mod package {
     include!(concat!(env!("OUT_DIR"), "/test_driver.rs"));
 }
 
+// Distinguish a rejected test package from failures creating the software device.
+const DRIVER_PACKAGE_REJECTED: HRESULT = HRESULT(0x8004_2018u32 as i32);
+
 fn stage_embedded_package() -> Result<()> {
     if package::DRIVER.is_empty() {
         return Ok(());
@@ -51,7 +54,7 @@ fn stage_embedded_package() -> Result<()> {
     let directory =
         std::env::temp_dir().join(format!("zenden-driver-{:016x}", u64::from_ne_bytes(nonce)));
     fs::create_dir(&directory)?;
-    let install = (|| -> io::Result<()> {
+    let install = (|| -> io::Result<bool> {
         for (name, contents) in package::DRIVER {
             fs::write(directory.join(name), contents)?;
         }
@@ -64,17 +67,18 @@ fn stage_embedded_package() -> Result<()> {
             .stderr(Stdio::null())
             .status()?;
         if !status.success() {
-            return Err(io::Error::other(
-                "Windows rechazó el controlador. Usa un Windows de pruebas preparado para su firma.",
-            ));
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     })();
     for (name, _) in package::DRIVER {
         let _ = fs::remove_file(directory.join(name));
     }
     let _ = fs::remove_dir(directory);
-    Ok(install?)
+    if !install? {
+        return Err(Error::from_hresult(DRIVER_PACKAGE_REJECTED));
+    }
+    Ok(())
 }
 
 /// The elevated helper owns the device. This handle owns cancellation and observes readiness.
@@ -136,6 +140,12 @@ impl DisplayProcess {
                 WAIT_OBJECT_0 => {
                     let mut code = 0;
                     GetExitCodeProcess(process, &mut code)?;
+                    if code as i32 == DRIVER_PACKAGE_REJECTED.0 {
+                        return Err(Error::new(
+                            DRIVER_PACKAGE_REJECTED,
+                            "Windows rechazó el controlador de prueba. Revisa su firma antes de extender.",
+                        ));
+                    }
                     return Err(Error::new(
                         E_FAIL,
                         format!(

@@ -17,7 +17,8 @@ The owner confirmed this as the primary product goal.
 
 Reliability, legibility, latency and explicit connection controls apply to both
 single-display and two-display sessions. This acceptance definition focuses on
-Windows sending video to each additional display.
+Windows sending video to each additional display. The owner also approved
+viewing the phone screen on the PC over USB using Android capture consent.
 
 ## Next technical investigation
 

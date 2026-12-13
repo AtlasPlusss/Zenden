@@ -17,17 +17,27 @@ internal object AndroidUsbProtocol {
     const val HD_HEIGHT = 720
     const val HD_FRAME_MICROS = 1_000_000L / 15
     const val HD_MAX_UNIT = 512 * 1024
+    private const val HELLO_SMOOTH = 0x5a444133 // ZDA3
+    private const val HELLO_PHONE = 0x5a444134 // ZDA4
     private const val VIDEO = 0x5a445031 // ZDP1
     private val random = SecureRandom()
 
     fun newKey(): ByteArray = ByteArray(16).also(random::nextBytes)
 
-    fun authenticate(input: DataInputStream, output: OutputStream, key: ByteArray): Boolean {
-        val suffix = when (input.readInt()) {
-            HELLO -> ""
-            HELLO_HD -> "-hd"
+    enum class Mode(val suffix: String) {
+        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), PHONE("-phone")
+    }
+
+    fun authenticate(input: DataInputStream, output: OutputStream, key: ByteArray, sendPhone: Boolean = false): Mode {
+        val mode = when (input.readInt()) {
+            HELLO -> Mode.LEGACY
+            HELLO_HD -> Mode.HD
+            HELLO_SMOOTH -> Mode.SMOOTH
+            HELLO_PHONE -> Mode.PHONE
             else -> throw IOException("Invalid USB handshake")
         }
+        if ((mode == Mode.PHONE) != sendPhone) throw IOException("USB stream direction unavailable")
+        val suffix = mode.suffix
         val nonces = ByteArray(64)
         input.readFully(nonces, 0, 32)
         val receiverNonce = ByteArray(32).also(random::nextBytes)
@@ -42,7 +52,14 @@ internal object AndroidUsbProtocol {
         }
         output.write(1)
         output.flush()
-        return suffix.isNotEmpty()
+        return mode
+    }
+
+    fun writeHeader(output: java.io.DataOutputStream, sequence: Long, size: Int) {
+        require(size in 0..HD_MAX_UNIT)
+        output.writeInt(VIDEO)
+        output.writeLong(sequence)
+        output.writeInt(size)
     }
 
     fun readUnit(input: DataInputStream, sequence: Long, buffer: ByteArray): Int? {

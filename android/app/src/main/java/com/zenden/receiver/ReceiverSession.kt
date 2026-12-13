@@ -96,15 +96,20 @@ internal class ReceiverSession(
     private fun decode(socket: Socket, usbKey: ByteArray?, onAuthenticated: () -> Unit): Int {
         socket.soTimeout = 4_000
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-        val hd = if (usbKey == null) false else {
-            val hd = AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
+        val mode = if (usbKey == null) AndroidUsbProtocol.Mode.LEGACY else {
+            val mode = AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
             onAuthenticated()
             report("Conectado por USB. En espera de vídeo.")
-            hd
+            mode
         }
+        val hd = mode != AndroidUsbProtocol.Mode.LEGACY
         val width = if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
         val height = if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
-        val frameMicros = if (hd) AndroidUsbProtocol.HD_FRAME_MICROS else SyntheticProtocol.FRAME_MICROS
+        val frameMicros = when (mode) {
+            AndroidUsbProtocol.Mode.SMOOTH -> 1_000_000L / 30
+            AndroidUsbProtocol.Mode.HD -> AndroidUsbProtocol.HD_FRAME_MICROS
+            else -> SyntheticProtocol.FRAME_MICROS
+        }
         val buffer = ByteArray(if (hd) AndroidUsbProtocol.HD_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
         fun readUnit(sequence: Long): Int? =
             if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer)

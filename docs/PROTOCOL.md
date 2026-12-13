@@ -94,6 +94,17 @@ labels, including for manual pairing. Both use the ZDP1 envelope. The HD
 profile uses a 1280 by 720 H.264 canvas at a nominal 15 fps, targets 5 Mb/s,
 and bounds each access unit to 512 KiB. The receiver configures its decoder
 and derives presentation timestamps from the authenticated profile.
+The optional eighteenth FIFO byte is a capability mask, bit 0 for smooth PC
+playback and bit 1 for Android screen sharing after phone consent. Older clients
+read only the key or the first 17 bytes. ZDA3 negotiates the 1280 × 720 forward
+profile at 30 nominal fps with the HMAC labels receiver-smooth and sender-smooth.
+ZDA4 is accepted only by the Android foreground sharing service, with the
+distinct HMAC labels receiver-phone and sender-phone. After authentication that
+service sends two unsigned 32-bit big-endian fields, width and height (1280 ×
+720 or 720 × 1280), followed by ZDP1 access units at nominal 30 fps. The limit
+is 512 KiB per access unit. The displayed frames and queues are bounded on both
+hosts.
+
 The first access unit contains the decoder configuration. A header with payload
 length zero and the next expected sequence is an idle heartbeat. It consumes no
 sequence number and lets both sides detect a disconnected sender during a static

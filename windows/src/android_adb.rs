@@ -38,7 +38,7 @@ impl Forward {
         Ok(Self { adb, serial, port })
     }
 
-    pub(crate) fn pairing(&self) -> io::Result<([u8; 16], bool)> {
+    pub(crate) fn pairing(&self) -> io::Result<([u8; 16], bool, u8)> {
         let bytes = execute_bytes(
             &self.adb,
             &[
@@ -49,16 +49,17 @@ impl Forward {
                 "com.zenden.receiver",
                 "head",
                 "-c",
-                "17",
+                "18",
                 "cache/zenden-usb-pairing",
             ],
         )?;
-        let (key, hd) = match bytes.as_slice() {
-            [key @ .., 2] if key.len() == 16 => (key, true),
-            key => (key, false),
+        let (key, hd, capabilities) = match bytes.as_slice() {
+            [key @ .., 2, capabilities] if key.len() == 16 => (key, true, *capabilities),
+            [key @ .., 2] if key.len() == 16 => (key, true, 0),
+            key => (key, false, 0),
         };
         key.try_into()
-            .map(|key| (key, hd))
+            .map(|key| (key, hd, capabilities))
             .map_err(|_| io::Error::other("Abre Zenden en Android y vuelve a intentar."))
     }
 }

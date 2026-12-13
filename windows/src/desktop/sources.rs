@@ -1,14 +1,32 @@
 //! Inline source list for the USB workspace. Selection is explicit and kept on the STA.
 use super::window_text;
 use windows::Graphics::Capture::GraphicsCaptureItem;
+use windows::Win32::Devices::Display::{SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITORINFOEXW,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, Error, HSTRING, Result, factory};
+use windows::core::{BOOL, Error, HSTRING, PCWSTR, Result, factory};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Display,
+    Window,
+}
+
+pub(super) fn request_extension() -> std::io::Result<()> {
+    // Apply the user's explicit extension action without persisting display settings.
+    let code = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(code))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -120,30 +138,61 @@ unsafe extern "system" fn add_window(hwnd: HWND, context: LPARAM) -> BOOL {
     true.into()
 }
 
-fn available(owner: HWND, baseline: Option<&[[u16; 32]]>) -> Result<Vec<Source>> {
-    let mut sources = monitors()?;
-    if let Some(before) = baseline {
-        sources.retain(
-            |source| matches!(source.target, Target::Display(_, name) if !before.contains(&name)),
-        );
-    } else {
+fn available(owner: HWND, baseline: Option<&[[u16; 32]]>, kind: Kind) -> Result<Vec<Source>> {
+    if kind == Kind::Window {
         let mut windows = Windows {
             owner,
             sources: Vec::new(),
         };
         unsafe { EnumWindows(Some(add_window), LPARAM((&raw mut windows) as isize))? };
         windows.sources.sort_by(|a, b| a.label.cmp(&b.label));
-        sources.extend(windows.sources);
+        return Ok(windows.sources);
+    }
+    let mut sources = monitors()?;
+    if let Some(before) = baseline {
+        sources.retain(
+            |source| matches!(source.target, Target::Display(_, name) if !before.contains(&name)),
+        );
     }
     Ok(sources)
+}
+
+pub(super) fn known_extension(
+    owner: HWND,
+    baseline: &[[u16; 32]],
+    slot: u8,
+) -> Result<Option<GraphicsCaptureItem>> {
+    let expected = format!(r"SWD\ZENDEN\ANDROIDDISPLAY{slot}");
+    for source in available(owner, Some(baseline), Kind::Display)? {
+        let Target::Display(monitor, name) = source.target else {
+            continue;
+        };
+        for index in 0.. {
+            let mut adapter = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            // The adapter flags and identifiers are populated synchronously by GDI.
+            if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut adapter, 0) }.as_bool() {
+                break;
+            }
+            let device_id = String::from_utf16_lossy(&adapter.DeviceID).to_ascii_uppercase();
+            if adapter.DeviceName == name && device_id.trim_end_matches('\0') == expected {
+                let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+                return unsafe { interop.CreateForMonitor(monitor) }.map(Some);
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn refresh(
     owner: HWND,
     list: HWND,
     baseline: Option<&[[u16; 32]]>,
+    kind: Kind,
 ) -> Result<Vec<Source>> {
-    let sources = available(owner, baseline)?;
+    let sources = available(owner, baseline, kind)?;
     unsafe {
         SendMessageW(list, LB_RESETCONTENT, None, None);
         for source in &sources {
@@ -170,13 +219,14 @@ pub(super) fn selected(
     list: HWND,
     sources: &[Source],
     baseline: Option<&[[u16; 32]]>,
+    kind: Kind,
 ) -> Result<Option<GraphicsCaptureItem>> {
     let index = unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }.0;
     let Some(source) = sources.get(index as usize) else {
         return Ok(None);
     };
     // Revalidate the selected window or display after it may have closed or changed.
-    let current = available(owner, baseline)?;
+    let current = available(owner, baseline, kind)?;
     if !current
         .iter()
         .any(|entry| entry.target == source.target && entry.label == source.label)

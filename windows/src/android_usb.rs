@@ -17,11 +17,19 @@ pub(crate) const HD_SETTINGS: Settings = Settings {
     bitrate: 5_000_000,
     low_latency: true,
 };
-pub(crate) const HD_CAPTURE: Profile = Profile {
-    width: HD_WIDTH,
-    height: HD_HEIGHT,
-    interval: Duration::from_nanos(1_000_000_000 / HD_SETTINGS.fps as u64),
+pub(crate) const SMOOTH_SETTINGS: Settings = Settings {
+    fps: 30,
+    bitrate: 6_000_000,
+    ..HD_SETTINGS
 };
+
+#[derive(Clone, Copy)]
+enum Session {
+    Legacy,
+    Hd,
+    Smooth,
+    Phone,
+}
 pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
 
 #[derive(Clone, Copy)]
@@ -29,17 +37,59 @@ pub(crate) struct Target {
     port: u16,
     key: [u8; 16],
     pub(crate) slot: u8,
-    pub(crate) hd: bool,
+    session: Session,
+    capabilities: u8,
 }
 
 impl Target {
-    pub(crate) fn automatic(port: u16, slot: u8, (key, hd): ([u8; 16], bool)) -> Self {
+    pub(crate) fn automatic(
+        port: u16,
+        slot: u8,
+        (key, hd, capabilities): ([u8; 16], bool, u8),
+    ) -> Self {
+        let session = if hd { Session::Hd } else { Session::Legacy };
         Self {
             port,
             slot,
             key,
-            hd,
+            session,
+            capabilities,
         }
+    }
+
+    pub(crate) fn smooth(mut self, requested: bool) -> Self {
+        if requested && self.capabilities & 1 != 0 {
+            self.session = Session::Smooth;
+        }
+        self
+    }
+
+    pub(crate) fn phone(mut self) -> Result<Self> {
+        if self.capabilities & 2 == 0 {
+            return Err(Error::new(
+                E_INVALIDARG,
+                "En Android, toca Compartir con PC y acepta el permiso.",
+            ));
+        }
+        self.session = Session::Phone;
+        Ok(self)
+    }
+
+    pub(crate) fn video_settings(self) -> Option<Settings> {
+        match self.session {
+            Session::Hd => Some(HD_SETTINGS),
+            Session::Smooth => Some(SMOOTH_SETTINGS),
+            Session::Legacy | Session::Phone => None,
+        }
+    }
+
+    pub(crate) fn capture_profile(self) -> Profile {
+        self.video_settings()
+            .map_or(crate::preview::DEFAULT_PROFILE, |settings| Profile {
+                width: settings.width,
+                height: settings.height,
+                interval: Duration::from_nanos(1_000_000_000 / u64::from(settings.fps)),
+            })
     }
     pub(crate) fn from_environment(port: &str, slot: &str) -> Result<Self> {
         let port = port
@@ -82,7 +132,8 @@ impl Target {
             port,
             key,
             slot,
-            hd: false,
+            session: Session::Legacy,
+            capabilities: 0,
         })
     }
 
@@ -95,10 +146,11 @@ impl Target {
         stream.set_write_timeout(Some(timeout))?;
 
         let mut hello = [0; 36];
-        let (version, receiver_role, sender_role): (&[u8; 4], &[u8], &[u8]) = if self.hd {
-            (b"ZDA2", b"receiver-hd", b"sender-hd")
-        } else {
-            (b"ZDA1", b"receiver", b"sender")
+        let (version, receiver_role, sender_role): (&[u8; 4], &[u8], &[u8]) = match self.session {
+            Session::Legacy => (b"ZDA1", b"receiver", b"sender"),
+            Session::Hd => (b"ZDA2", b"receiver-hd", b"sender-hd"),
+            Session::Smooth => (b"ZDA3", b"receiver-smooth", b"sender-smooth"),
+            Session::Phone => (b"ZDA4", b"receiver-phone", b"sender-phone"),
         };
         hello[..4].copy_from_slice(version);
         // Only the filled nonce buffer is passed to the system RNG.

@@ -1,9 +1,9 @@
-use crate::android_usb::{self, HD_HEIGHT, HD_MAX_FRAME, HD_SETTINGS, HD_WIDTH};
+use crate::android_usb::{self, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, SMOOTH_SETTINGS};
 use crate::codec::{Codec, Settings, StreamEncoder, convert_bgra, failure};
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
@@ -20,6 +20,7 @@ struct Queue {
     input: Option<Frame>,
     output: Option<Frame>,
     replaced: u64,
+    sent: u64,
     generation: u64,
     stopped: bool,
     error: Option<Error>,
@@ -47,18 +48,38 @@ impl Worker {
     pub(crate) fn start_android(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
-                let stream = target.connect()?;
+                let stream = BufWriter::with_capacity(128 * 1024, target.connect()?);
                 let heartbeat = Some(Duration::from_millis(750));
-                if target.hd {
+                if let Some(settings) = target.video_settings() {
                     encode_pipe::<HD_WIDTH, HD_HEIGHT>(
                         mailbox,
                         stream,
-                        HD_SETTINGS,
+                        settings,
                         HD_MAX_FRAME,
                         heartbeat,
                     )
                 } else {
                     encode_pipe::<WIDTH, HEIGHT>(mailbox, stream, SETTINGS, MAX_FRAME, heartbeat)
+                }
+            },
+            None,
+        )
+    }
+
+    pub(crate) fn start_phone(target: android_usb::Target) -> Result<Self> {
+        Self::spawn(
+            move |mailbox| {
+                let mut stream = target.connect()?;
+                let mut header = [0; 8];
+                stream.read_exact(&mut header)?;
+                let width =
+                    u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                let height =
+                    u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
+                match (width, height) {
+                    (HD_WIDTH, HD_HEIGHT) => decode_phone::<HD_WIDTH, HD_HEIGHT>(mailbox, stream),
+                    (HD_HEIGHT, HD_WIDTH) => decode_phone::<HD_HEIGHT, HD_WIDTH>(mailbox, stream),
+                    _ => Err(failure("El teléfono envió un formato de vídeo inválido.")),
                 }
             },
             None,
@@ -139,6 +160,15 @@ impl Worker {
         }
         self.mailbox.1.notify_one();
         Ok(())
+    }
+
+    pub(crate) fn sent_frames(&self) -> Result<u64> {
+        Ok(self
+            .mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("Codec queue failed"))?
+            .sent)
     }
 
     pub(crate) fn take(&self) -> Result<(Option<Frame>, u64)> {
@@ -260,6 +290,7 @@ fn encode_pipe<const W: usize, const H: usize>(
             Input::Frame((image, _), _) => image,
             Input::Idle => {
                 private_pipe::write_heartbeat(&mut writer, sequence)?;
+                writer.flush()?;
                 continue;
             }
             Input::Stopped => return Ok(()),
@@ -272,6 +303,59 @@ fn encode_pipe<const W: usize, const H: usize>(
             max_frame,
         )?;
         private_pipe::write_frame(&mut writer, sequence, &unit, max_frame)?;
+        writer.flush()?;
+        sequence += 1;
+        mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("Codec queue failed"))?
+            .sent = sequence;
+    }
+}
+
+fn decode_phone<const W: usize, const H: usize>(
+    mailbox: &Mailbox,
+    mut reader: impl Read,
+) -> Result<()> {
+    use crate::codec::{StreamDecoder, convert_nv12};
+    let settings = Settings {
+        width: W,
+        height: H,
+        ..SMOOTH_SETTINGS
+    };
+    let mut decoder = StreamDecoder::new(settings)?;
+    let mut sequence = 0;
+    let mut bytes = Vec::new();
+    loop {
+        if mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("Codec queue failed"))?
+            .stopped
+        {
+            return Ok(());
+        }
+        let Some(size) =
+            private_pipe::read_record(&mut reader, sequence, &mut bytes, HD_MAX_FRAME)?
+        else {
+            return Err(failure("El teléfono dejó de compartir."));
+        };
+        if size == 0 {
+            continue;
+        }
+        let time = private_pipe::timestamp(sequence, settings)?;
+        let image = Image {
+            width: W,
+            height: H,
+            pixels: convert_nv12::<W, H>(decoder.push(&bytes, time)?),
+        };
+        let mut queue = mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("Codec queue failed"))?;
+        if queue.output.replace((image, Instant::now())).is_some() {
+            queue.replaced += 1;
+        }
         sequence += 1;
     }
 }
@@ -334,8 +418,8 @@ mod tests {
     #[test]
     fn usb_hd_profile_round_trips_a_720p_frame() -> Result<()> {
         use crate::codec::{StreamDecoder, convert_nv12};
-        let mut encoder = StreamEncoder::new(HD_SETTINGS)?;
-        let mut decoder = StreamDecoder::new(HD_SETTINGS)?;
+        let mut encoder = StreamEncoder::new(SMOOTH_SETTINGS)?;
+        let mut decoder = StreamDecoder::new(SMOOTH_SETTINGS)?;
         let mut pixels = vec![0; HD_WIDTH * HD_HEIGHT * 4];
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&[45, 105, 160, 255]);
