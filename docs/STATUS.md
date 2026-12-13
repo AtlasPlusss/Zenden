@@ -146,3 +146,8 @@ The phone's screen was rendered in the Windows workspace after MediaProjection
 consent, then Windows video rendered in the Android receiver after stopping and
 changing directions. Windows tests and both builds passed. Physical USB
 latency, sustained FPS and extended-driver activation need a lab run.
+TASK-019 inspected the Windows SetupAPI log for the reported extension failure.
+Windows rejected the embedded IddCx lab catalog with CERT_E_UNTRUSTEDROOT
+(0x800B0109); the lab root was absent from the machine trust store. Driver
+verification now runs before requesting elevation. Normal-PC acceptance needs
+a trusted driver package. Host trust and boot settings were left untouched.

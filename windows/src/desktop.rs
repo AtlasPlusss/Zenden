@@ -2,7 +2,7 @@ use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
-use crate::virtual_display::{DisplayProcess, VirtualDisplay};
+use crate::virtual_display::{DisplayProcess, VirtualDisplay, verify_embedded_package};
 use crate::{android_adb, android_usb};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, TryRecvError};
@@ -474,11 +474,15 @@ impl Window {
             } else {
                 None
             };
+            let extend = setup.baseline.is_some();
             let (sender, pending) = mpsc::channel();
             std::thread::Builder::new()
                 .name("zenden-usb-setup".into())
                 .spawn(move || {
                     let result = (|| -> Result<_> {
+                        if extend {
+                            verify_embedded_package()?;
+                        }
                         let phone = android_adb::Phone::find(serial.trim())?;
                         if !phone.receiver_ready() {
                             return Err(Error::new(
@@ -499,7 +503,11 @@ impl Window {
                     let _ = sender.send(result);
                 })?;
             setup.pending = Some(pending);
-            self.controls("Buscando el teléfono por USB...");
+            self.controls(if extend {
+                "Verificando la firma del controlador…"
+            } else {
+                "Buscando el teléfono por USB..."
+            });
             return Ok(());
         }
         self.start_selection(command == SEND)

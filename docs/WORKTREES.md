@@ -169,5 +169,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covers source selection, virtual-display progress and fallback, USB
   profiles, phone capture consent, and rendering the phone stream in Windows.
 
+## Display-driver trust — TASK-019
+
+- Master Agent used the primary worktree on `fix/task-019-display-driver-trust`
+  from `develop` at `9c0463e` after PR #14.
+- Scope covers signature preflight, packaging and the Windows extension error.
+  End-to-end extension depends on an approved target and trusted package.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

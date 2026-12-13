@@ -113,6 +113,20 @@ and removes the temporary certificate and key from the signing store. The output
 directory contains the four files to transfer to the isolated target. Verify their
 hashes after transfer. [Microsoft test-signing guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/test-signing)
 
+## Package a driver for a regular PC
+
+The lab package uses a self-signed certificate. Windows reports 0x800B0109
+when the package chains to a root it does not trust. Zenden checks the embedded
+INF and catalog with SetupAPI before asking for administrator consent. The
+check does not import certificates or alter Windows security settings.
+
+To build a handoff for a regular PC, use a Microsoft-signed package of the
+same IddCx driver and hardware ID. Set `ZENDEN_DISPLAY_DRIVER` to the folder
+containing the signed INF, DLL, catalog and license before building Zenden.
+The original `ZENDEN_TEST_DRIVER` option is still available for the isolated
+guest. The signing certificate is handled through the guest setup below. See
+[Microsoft driver signing options](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings).
+
 ## Exercise the package in the Windows guest
 
 1. Take a VM checkpoint before preparing the guest. From an elevated prompt
