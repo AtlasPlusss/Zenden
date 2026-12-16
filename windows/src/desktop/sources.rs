@@ -1,12 +1,13 @@
 //! Inline source list for the USB workspace. Selection is explicit and kept on the STA.
 use super::window_text;
 use windows::Graphics::Capture::GraphicsCaptureItem;
-use windows::Win32::Devices::Display::{SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig};
+use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-    MONITORINFOEXW,
+    CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY,
+    DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -157,30 +158,129 @@ fn available(owner: HWND, baseline: Option<&[[u16; 32]]>, kind: Kind) -> Result<
     Ok(sources)
 }
 
+fn preferred_mode(width: u32, height: u32, hz: u32) -> u8 {
+    if !(59..=60).contains(&hz) {
+        return 0;
+    }
+    match (width, height) {
+        (1280, 720) => 4,
+        (1920, 1080) => 3,
+        (1600, 900) => 2,
+        (1366, 768) => 1,
+        _ => 0,
+    }
+}
+
+// Only called for the newly enumerated Zenden adapter. Never persist the mode.
+fn configure_mode(name: &[u16; 32]) -> bool {
+    let device = PCWSTR(name.as_ptr());
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // GDI fills a stack-allocated DEVMODE; device points to the live monitor name.
+    if !unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() {
+        return false;
+    }
+    let score = |m: &DEVMODEW| preferred_mode(m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency);
+    let mut best = score(&mode);
+    let mut choice = None;
+    for index in 0.. {
+        if best == 4
+            || !unsafe {
+                EnumDisplaySettingsW(device, ENUM_DISPLAY_SETTINGS_MODE(index), &mut mode)
+            }
+            .as_bool()
+        {
+            break;
+        }
+        if mode.dmBitsPerPel == 32 && score(&mode) > best {
+            best = score(&mode);
+            choice = Some(mode);
+        }
+    }
+    let Some(mut selected) = choice else {
+        return false;
+    };
+    selected.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    // Do not change desktop position. An unsupported mode leaves the existing mode usable.
+    unsafe {
+        ChangeDisplaySettingsExW(device, Some(&selected), None, CDS_TYPE(0), None)
+            == DISP_CHANGE_SUCCESSFUL
+    }
+}
+
+fn session_adapter(path: &str, slot: u8) -> bool {
+    path.to_ascii_uppercase()
+        .starts_with(&format!(r"\\?\SWD#ZENDEN#ANDROIDDISPLAY{slot}#"))
+}
+
+// GDI exposes only the generic hardware ID (MttVDD). Match the PnP instance
+// behind the active source instead, even when another VDD is already running.
+fn session_source(slot: u8) -> Option<[u16; 32]> {
+    let (mut count, mut modes) = (0, 0);
+    // QueryDisplayConfig checks both capacities. A topology race is retried by the UI timer.
+    unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut modes)
+            .ok()
+            .ok()?;
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); count as usize];
+        let mut data = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut count,
+            paths.as_mut_ptr(),
+            &mut modes,
+            data.as_mut_ptr(),
+            None,
+        )
+        .ok()
+        .ok()?;
+        for path in paths.iter().take(count as usize) {
+            let source = path.sourceInfo;
+            let mut adapter = DISPLAYCONFIG_ADAPTER_NAME::default();
+            adapter.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+            adapter.header.size = std::mem::size_of_val(&adapter) as u32;
+            adapter.header.adapterId = source.adapterId;
+            // Both query packets have a C-layout header followed by fixed-size output buffers.
+            if DisplayConfigGetDeviceInfo(&raw mut adapter.header) != 0
+                || !session_adapter(&String::from_utf16_lossy(&adapter.adapterDevicePath), slot)
+            {
+                continue;
+            }
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            name.header.size = std::mem::size_of_val(&name) as u32;
+            name.header.adapterId = source.adapterId;
+            name.header.id = source.id;
+            if DisplayConfigGetDeviceInfo(&raw mut name.header) == 0 {
+                return Some(name.viewGdiDeviceName);
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn known_extension(
     owner: HWND,
     baseline: &[[u16; 32]],
     slot: u8,
+    configure: &mut bool,
 ) -> Result<Option<GraphicsCaptureItem>> {
-    let expected = format!(r"SWD\ZENDEN\ANDROIDDISPLAY{slot}");
+    let Some(expected) = session_source(slot) else {
+        return Ok(None);
+    };
     for source in available(owner, Some(baseline), Kind::Display)? {
         let Target::Display(monitor, name) = source.target else {
             continue;
         };
-        for index in 0.. {
-            let mut adapter = DISPLAY_DEVICEW {
-                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
-                ..Default::default()
-            };
-            // The adapter flags and identifiers are populated synchronously by GDI.
-            if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut adapter, 0) }.as_bool() {
-                break;
+        if name == expected {
+            if std::mem::take(configure) && configure_mode(&name) {
+                // A mode switch can invalidate HMONITOR. Re-enumerate on the next tick.
+                return Ok(None);
             }
-            let device_id = String::from_utf16_lossy(&adapter.DeviceID).to_ascii_uppercase();
-            if adapter.DeviceName == name && device_id.trim_end_matches('\0') == expected {
-                let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-                return unsafe { interop.CreateForMonitor(monitor) }.map(Some);
-            }
+            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            return unsafe { interop.CreateForMonitor(monitor) }.map(Some);
         }
     }
     Ok(None)
@@ -241,4 +341,25 @@ pub(super) fn selected(
         }
     }?;
     Ok(Some(item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{preferred_mode, session_adapter};
+    #[test]
+    fn match_only_the_requested_zenden_instance() {
+        assert!(session_adapter(r"\\?\SWD#Zenden#AndroidDisplay1#{abc}", 1));
+        assert!(!session_adapter(r"\\?\SWD#Zenden#AndroidDisplay2#{abc}", 1));
+        assert!(!session_adapter(
+            r"\\?\SWD#Zenden#AndroidDisplay10#{abc}",
+            1
+        ));
+        assert!(!session_adapter("MttVDD", 1));
+    }
+    #[test]
+    fn prefer_native_stream_dimensions_at_desktop_refresh() {
+        assert!(preferred_mode(1280, 720, 60) > preferred_mode(1920, 1080, 60));
+        assert!(preferred_mode(1920, 1080, 59) > preferred_mode(800, 600, 60));
+        assert_eq!(preferred_mode(1280, 720, 30), 0);
+    }
 }

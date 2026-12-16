@@ -163,3 +163,13 @@ two-second samples were 58.3–60.1 fps at 540p and 34.5–60.1 fps at 720p.
 Both profiles played in the Android emulator during development. The emulator
 submitted 7–17 frames per second to its surface. Hardware playback and
 sustained FPS over a physical USB connection remain to be measured.
+
+TASK-022 validated the Windows release helper with installed MttVDD 26.12.3.103
+after the owner removed permanent publisher trust. GDI returned the generic
+MttVDD hardware ID. Matching the active adapter path instead yielded a 1280 × 720
+GraphicsCaptureItem for slot 1. After closing the helper only the original
+1920 × 1080 display remained. No phone video was sent by this probe.
+Rust fmt, check, strict Clippy, release build and 19 tests passed (one ignored).
+Android debug APK built with JDK 21 and verified against the prior signing
+certificate. No Android unit tests were present. Physical extended playback,
+hot unplug and simultaneous independent displays remain pending.

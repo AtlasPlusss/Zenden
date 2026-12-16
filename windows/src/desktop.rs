@@ -2,7 +2,7 @@ use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
-use crate::virtual_display::{DisplayProcess, VirtualDisplay, verify_embedded_package};
+use crate::virtual_display::{DisplayProcess, VirtualDisplay, verify_driver};
 use crate::{android_adb, android_usb};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, TryRecvError};
@@ -105,6 +105,9 @@ struct UsbSetup {
     baseline: Option<Vec<[u16; 32]>>,
     display: Option<DisplayProcess>,
     display_since: Option<Instant>,
+    next_display_check: Instant,
+    configure_display: bool,
+    requested_extend: bool,
     pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
     forward: Option<android_adb::Forward>,
     discovery: Option<mpsc::Receiver<(String, bool, bool, String)>>,
@@ -280,6 +283,9 @@ impl UsbSetup {
             baseline: None,
             display: None,
             display_since: None,
+            next_display_check: Instant::now(),
+            configure_display: false,
+            requested_extend: false,
             pending: None,
             forward: None,
             discovery: None,
@@ -501,7 +507,7 @@ impl Window {
                 .spawn(move || {
                     let result = (|| -> Result<_> {
                         if extend {
-                            verify_embedded_package()?;
+                            verify_driver()?;
                         }
                         let phone = android_adb::Phone::find(serial.trim())?;
                         if !phone.receiver_ready() {
@@ -524,7 +530,7 @@ impl Window {
                 })?;
             setup.pending = Some(pending);
             self.controls(if extend {
-                "Verificando la firma del controlador…"
+                "Comprobando el controlador de pantalla…"
             } else {
                 "Buscando el teléfono por USB..."
             });
@@ -536,10 +542,19 @@ impl Window {
     fn refresh_sources(&mut self) -> Result<()> {
         let setup = self.usb_setup.as_mut().expect("USB workspace");
         if let (Some(before), Some(android)) = (setup.baseline.as_deref(), self.android.as_ref())
-            && let Some(item) = sources::known_extension(self.hwnd, before, android.target.slot)?
+            && let Some(item) = sources::known_extension(
+                self.hwnd,
+                before,
+                android.target.slot,
+                &mut setup.configure_display,
+            )?
         {
             setup.sources = None;
+            setup.display_since = None;
             return self.begin_capture(item, true);
+        }
+        if setup.display_since.is_some() {
+            return Ok(());
         }
         let items = sources::refresh(
             self.hwnd,
@@ -681,6 +696,9 @@ impl Window {
                         let setup = self.usb_setup.as_mut().expect("USB workspace");
                         setup.display = Some(display);
                         setup.display_since = Some(Instant::now());
+                        setup.next_display_check = Instant::now();
+                        setup.configure_display = true;
+                        setup.requested_extend = false;
                         self.controls("Windows está preparando la pantalla extendida…");
                     } else {
                         self.refresh_sources()?;
@@ -708,14 +726,24 @@ impl Window {
         {
             let ready = display.ready()?;
             if let Some(since) = setup.display_since {
-                if ready {
-                    setup.display_since = None;
+                if ready && Instant::now() >= setup.next_display_check {
+                    setup.next_display_check = Instant::now() + Duration::from_millis(300);
                     let Some(before) = setup.baseline.as_deref() else {
                         return Ok(());
                     };
-                    let current = sources::monitor_names()?;
-                    if before.len() == 1 && current.iter().all(|name| before.contains(name)) {
-                        let _ = sources::request_extension();
+                    if !setup.requested_extend
+                        && since.elapsed() >= Duration::from_secs(2)
+                        && before.len() == 1
+                        && sources::monitor_names()? == before
+                    {
+                        setup.requested_extend = true;
+                        if sources::request_extension().is_err() {
+                            self.status("Selecciona Extender en Windows con Win + P.");
+                            return Ok(());
+                        }
+                    }
+                    if since.elapsed() >= Duration::from_secs(12) {
+                        setup.display_since = None;
                     }
                     self.refresh_sources()?;
                 } else if since.elapsed() >= Duration::from_secs(30) {

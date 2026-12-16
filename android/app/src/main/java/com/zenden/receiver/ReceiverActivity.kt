@@ -58,6 +58,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             }
         }
     }
+    private lateinit var streamInfo: TextView
     private lateinit var scale: Button
     private var videoAspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
     private var session: ReceiverSession? = null
@@ -177,7 +178,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             visibility = View.GONE
         }
         root.addView(menu, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        menu.addView(text("Controles de pantalla", 20f, bold = true))
+        streamInfo = text("Controles de pantalla", 18f, bold = true)
+        menu.addView(streamInfo)
         scale = button("Rellenar pantalla") {
             fill = !fill
             scale.text = if (fill) "Ajustar imagen" else "Rellenar pantalla"
@@ -269,6 +271,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             onVideoSize = { width, height ->
                 runOnUiThread {
                     if (generation == token && !stopping) {
+                        streamInfo.text = "Vídeo · $width × $height"
                         videoAspect = width.toFloat() / height
                         layoutVideo()
                     }

@@ -72,10 +72,13 @@ H.264 access units on the Android emulator through an ADB loopback forward. It
 validates decoder interoperability while virtual display creation stays on Windows.
 The [USB preview](../android/README.md#use-one-android-device-as-a-windows-display-over-usb)
 uses the same encoder and Kotlin decoder for live content. Each sender owns
-one staged IddCx software device and one ADB forward. Device handles from
-slots 1 and 2 are separate. The USB workspace requires an explicit selection
-from an inline list before capture. Extended mode owns a windowless elevated
-helper that stages the driver and holds the software-device handle. The helper
+one temporary IddCx software device and one ADB forward. Device handles from
+slots 1 and 2 are separate. Manual sharing requires an explicit selection.
+Default builds use the separately installed VirtualDrivers x64 26.12.3 package.
+Extended mode checks the installed DLL digest and launches a windowless elevated
+helper to hold the software-device handle. Only opt-in sample builds stage a driver.
+Automatic capture matches the active adapter path to the requested Zenden slot
+and excludes baseline displays. A temporary 720p mode is preferred at 59–60 Hz. The helper
 watches the parent process and the session stop event. The Android screen-sharing service uses explicit
 MediaProjection consent and a foreground notification. Windows decodes the phone's
 AVC frames into a latest-only preview using the same authenticated ADB transport.

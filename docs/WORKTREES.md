@@ -192,3 +192,9 @@ tracked files. The only secondary worktree was created for QA and safely removed
 
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.
+
+## Installed Virtual Display Driver — TASK-022
+
+- Master Agent, primary worktree on feature/task-022-virtual-display from
+  develop 332fe73 after PR #17. Windows extension, receiver UI and docs.
+  No driver binaries, trust changes or new build dependencies. In review.
