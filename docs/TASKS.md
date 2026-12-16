@@ -223,6 +223,13 @@ emulator receiver is a parallel interoperability diagnostic.
   clear stale credentials on link setup failure, and keep discovery independent
   of the USB/Wi-Fi switch.
 
+## TASK-030 — Improve sustained USB frame cadence
+
+- P1, IN_REVIEW. Master Agent, perf/task-030-usb-frame-rate based on TASK-029.
+- Reduce CPU work per frame and pace capture using presentation timestamps.
+- Verify the 60 fps profile on a physical tablet under sustained motion. The
+  physical regression at about 30 fps remains open until that test passes.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

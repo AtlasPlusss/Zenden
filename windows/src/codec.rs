@@ -522,31 +522,33 @@ pub(crate) fn chroma([b, g, r]: [i32; 3]) -> [u8; 2] {
 
 pub(crate) fn convert_bgra<const WIDTH: usize, const HEIGHT: usize>(bgra: &[u8], nv12: &mut [u8]) {
     let (y_plane, uv_plane) = nv12.split_at_mut(WIDTH * HEIGHT);
-    for (y, (row, output)) in bgra
+    for ((source, luma_rows), chroma_row) in bgra
         .chunks_exact(WIDTH * 8)
+        .zip(y_plane.chunks_exact_mut(WIDTH * 2))
         .zip(uv_plane.chunks_exact_mut(WIDTH))
-        .enumerate()
     {
-        let (top, bottom) = row.split_at(WIDTH * 4);
-        for (x, uv) in output.chunks_exact_mut(2).enumerate() {
-            let start = x * 8;
-            let mut sum = [0; 3];
-            for (dy, source) in [top, bottom].into_iter().enumerate() {
-                for dx in 0..2 {
-                    let offset = start + dx * 4;
-                    let pixel = [
-                        source[offset],
-                        source[offset + 1],
-                        source[offset + 2],
-                        source[offset + 3],
-                    ];
-                    y_plane[(y * 2 + dy) * WIDTH + x * 2 + dx] = luma(pixel);
-                    for (total, component) in sum.iter_mut().zip(pixel) {
-                        *total += i32::from(component);
-                    }
-                }
-            }
-            uv.copy_from_slice(&chroma(sum.map(|value| (value + 2) / 4)));
+        let (top, bottom) = source.split_at(WIDTH * 4);
+        let (top_y, bottom_y) = luma_rows.split_at_mut(WIDTH);
+        for ((((top, bottom), top_y), bottom_y), uv) in top
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<8>().0)
+            .zip(top_y.as_chunks_mut::<2>().0)
+            .zip(bottom_y.as_chunks_mut::<2>().0)
+            .zip(chroma_row.as_chunks_mut::<2>().0)
+        {
+            let &[b0, g0, r0, a0, b1, g1, r1, a1] = top;
+            let &[b2, g2, r2, a2, b3, g3, r3, a3] = bottom;
+            *top_y = [luma([b0, g0, r0, a0]), luma([b1, g1, r1, a1])];
+            *bottom_y = [luma([b2, g2, r2, a2]), luma([b3, g3, r3, a3])];
+            let average =
+                |a, b, c, d| (i32::from(a) + i32::from(b) + i32::from(c) + i32::from(d) + 2) / 4;
+            *uv = chroma([
+                average(b0, b1, b2, b3),
+                average(g0, g1, g2, g3),
+                average(r0, r1, r2, r3),
+            ]);
         }
     }
 }

@@ -236,3 +236,9 @@ detached worktree was observed and left untouched.
 - Master Agent, primary worktree, fix/task-029-wifi-recovery from TASK-028.
   Windows connection lifecycle and Android receiver reuse. Tested physical
   PC-to-Android Wi-Fi and USB, with no Windows display topology change.
+
+## USB frame cadence — TASK-030
+
+- Master Agent, primary worktree, perf/task-030-usb-frame-rate from TASK-029
+  138aa27. Windows capture pacing and CPU conversion. The owner's physical
+  extension was preserved while testing an independent animated window.

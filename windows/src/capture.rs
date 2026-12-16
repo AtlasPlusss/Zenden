@@ -266,10 +266,9 @@ fn receive_frame(
         {
             sink(preview)?;
         }
-        state.preview.offer(&frame)?;
-        state
-            .samples
-            .publish(frame.SystemRelativeTime()?.Duration, arrived);
+        let timestamp = frame.SystemRelativeTime()?.Duration;
+        state.preview.offer(&frame, timestamp, arrived)?;
+        state.samples.publish(timestamp, arrived);
         Ok(None)
     })();
     frame.Close()?;

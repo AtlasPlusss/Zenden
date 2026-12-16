@@ -231,3 +231,12 @@ A Windows window fixture verifies that stopping a Wi-Fi preview clears its
 selection credentials and restores the USB switch during discovery. A loopback
 test verifies that cancellation releases a blocked Windows Wi-Fi read.
 Physical reverse playback and virtual-display teardown were not exercised.
+
+TASK-030 observed 24–30 fps submitted to the SM-T500 surface on the existing
+USB 60 fps profile. GDI showed the virtual monitor at 1280 × 720 and 60 Hz.
+The candidate paces capture by presentation timestamps and skips an intermediate
+image copy at matching resolutions. In a synthetic 720p test, the conversion
+step took 1.8 ms on average compared with 2.5 ms before the change. A capture
+test with an animated window produced 43–52 Windows capture frames per second
+with the candidate. This run does not establish sustained 50–60 fps end to end
+on the SM-T500. The owner's physical extension stayed active during these tests.
