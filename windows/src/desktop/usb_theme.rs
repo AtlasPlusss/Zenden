@@ -115,6 +115,8 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
                 setup.profile,
                 setup.stats,
                 setup.cursor_button,
+                setup.resolution,
+                setup.touch,
             ])
         {
             let style = GetWindowLongPtrW(button, GWL_STYLE);
@@ -134,6 +136,8 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
                 setup.profile,
                 setup.stats,
                 setup.cursor_button,
+                setup.resolution,
+                setup.touch,
             ])
         {
             let font = if control == heading[1] {

@@ -180,11 +180,18 @@ emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-023 — Manage several Android displays in one graph
 
-- P1, IN_REVIEW. Master Agent, feature/task-023-device-graph from develop ff12202.
+- P1, MERGED. Master Agent, feature/task-023-device-graph from develop ff12202.
   High complexity due to USB discovery, concurrent media workers and shared VDD lifetime.
 - Show each device as a node, preserve independent streams across selection and stop,
   and allocate distinct virtual outputs. Validate simultaneous playback and unplug
   with multiple physical devices before marking hardware acceptance complete.
+
+## TASK-024 — Live USB controls and extension capacity
+
+- P1, IN_REVIEW. Master Agent, feature/task-024-live-controls from develop 5714248.
+- Resize forward video from either endpoint. Allow explicitly enabled taps on
+  the assigned Windows output. Authorize the display helper at startup and
+  reuse it when a group grows. Test hardware outputs and USB framing separately.
 
 ## Parallelism and ownership
 

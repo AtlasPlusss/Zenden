@@ -75,7 +75,10 @@ uses the same encoder and Kotlin decoder for live content. Each outgoing session
 forward and target. An ADB serial identifies the device independently of graph order.
 Extensions share one reference-counted adapter. Its output count is fixed at startup
 using a temporary option.txt for groups. Each stream reserves a different GDI name.
-The adapter is released with the last extension. Manual sharing requires an explicit selection.
+The adapter is released with the last extension. The elevated helper starts
+with Windows app consent and can create subsequent groups until the app exits.
+When capacity grows, streams retain their authenticated sockets as capture
+rebinds to new virtual outputs. Windows may rearrange application windows. Manual sharing requires an explicit selection.
 Default builds use the separately installed VirtualDrivers x64 26.12.3 package.
 Extended mode checks the installed DLL digest and launches a windowless elevated
 helper to hold the software-device handle. Only opt-in sample builds stage a driver.

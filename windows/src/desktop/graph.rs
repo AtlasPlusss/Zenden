@@ -1,4 +1,5 @@
 use super::*;
+use crate::virtual_display::DisplayProcess;
 
 pub(super) const PAGE: usize = 5;
 pub(super) const NODE: usize = 200;
@@ -59,7 +60,52 @@ pub(super) struct Adapter {
     pub baseline: Vec<[u16; 32]>,
     pub capacity: u8,
 }
+// Keep each authenticated transport alive while Windows rebuilds the shared adapter.
+pub(super) struct Paused {
+    target: android_usb::Target,
+    codec: Worker,
+    forward: android_adb::Forward,
+    height: usize,
+    cursor: bool,
+    output: [u16; 32],
+}
+
+impl Paused {
+    pub fn resume(
+        self,
+        item: GraphicsCaptureItem,
+        output: [u16; 32],
+        display: std::rc::Rc<Adapter>,
+    ) -> Result<Stream> {
+        let mut profile = self.target.capture_profile();
+        if self.height != 0 {
+            profile.height = self.height;
+            profile.width = self.height * 16 / 9;
+        }
+        let capture = Capture::start_with_profile(item, profile, self.cursor)?;
+        if profile.interval < Duration::from_millis(20) {
+            capture.set_frame_sink(self.codec.frame_sink())?;
+        }
+        let _ = self.codec.control();
+        Ok(Stream {
+            target: self.target,
+            capture,
+            codec: self.codec,
+            _forward: self.forward,
+            display: Some(display),
+            output: Some(output),
+            cursor: self.cursor,
+            height: self.height,
+            live: false,
+            touch: false,
+            last_tap: None,
+            sample: None,
+            metrics: String::new(),
+        })
+    }
+}
 pub(super) struct Stream {
+    pub cursor: bool,
     pub target: android_usb::Target,
     pub codec: Worker,
     pub capture: Capture,
@@ -69,9 +115,48 @@ pub(super) struct Stream {
     pub sample: Option<(Instant, u64)>,
     pub metrics: String,
     pub live: bool,
+    pub height: usize,
+    pub touch: bool,
+    pub last_tap: Option<Instant>,
 }
 
 impl Stream {
+    pub fn resize(&mut self, height: usize) -> Result<()> {
+        if !self.target.interactive() || self.height == height {
+            return Ok(());
+        }
+        let width = match height {
+            540 => 960,
+            720 => 1280,
+            _ => return Ok(()),
+        };
+        self.capture.set_bounds(width, height)?;
+        self.codec.resize(height)?;
+        self.height = height;
+        Ok(())
+    }
+    fn controls(&mut self) -> Result<()> {
+        use crate::live::Control;
+        match self.codec.control() {
+            Some(Control::Resize(h)) => self.resize(h)?,
+            Some(Control::Tap(x, y))
+                if self.live
+                    && self.touch
+                    && self
+                        .last_tap
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(120)) =>
+            {
+                if let Some(name) = self.output {
+                    self.last_tap = Some(Instant::now());
+                    if !sources::tap(name, x, y) {
+                        self.touch = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn poll(&mut self) -> Result<bool> {
         if let Some(display) = &self.display
             && !display.process.ready()?
@@ -122,6 +207,30 @@ pub(super) struct Graph {
     error: Option<String>,
 }
 impl Graph {
+    pub fn pause_extensions(&mut self) -> Result<std::collections::VecDeque<Paused>> {
+        let mut pending = Vec::new();
+        for s in self.streams.values().filter(|s| s.output.is_some()) {
+            s.codec.invalidate()?;
+        }
+        for (slot, s) in std::mem::take(&mut self.streams) {
+            if let Some(output) = s.output {
+                drop(s.capture);
+                pending.push(Paused {
+                    target: s.target,
+                    codec: s.codec,
+                    forward: s._forward,
+                    height: s.height,
+                    cursor: s.cursor,
+                    output,
+                });
+            } else {
+                self.streams.insert(slot, s);
+            }
+        }
+        pending.sort_by_key(|p| p.output);
+        Ok(pending.into())
+    }
+
     pub fn full(&self) -> bool {
         let mut outputs = self.streams.values().filter_map(|s| s.display.as_ref());
         outputs
@@ -142,7 +251,22 @@ impl Graph {
         self.devices.len().div_ceil(PAGE).max(1)
     }
     pub fn status(&self) -> String {
+        if self.selected_device().is_some_and(|d| d.ready)
+            && self.current().is_none()
+            && self.full()
+        {
+            return "Ampliar recreará las pantallas y Windows puede mover las ventanas.".into();
+        }
         if let Some(stream) = self.current() {
+            if stream.live
+                && let Some(name) = stream.output
+            {
+                let name = String::from_utf16_lossy(&name);
+                let number = name
+                    .trim_end_matches('\0')
+                    .trim_start_matches(r"\\.\DISPLAY");
+                return format!("Escritorio extendido · Pantalla {number}");
+            }
             return if !stream.live {
                 "Conectando por USB…"
             } else if stream.display.is_some() {
@@ -187,9 +311,14 @@ impl Graph {
         let mut changed = false;
         let mut failure = None;
         self.streams.retain(|&slot, stream| {
-            let live = stream.live;
-            let result = stream.poll();
-            changed |= live != stream.live;
+            let prior = (stream.live, stream.height, stream.touch);
+            let result = stream.poll().and_then(|active| {
+                if active {
+                    stream.controls()?;
+                }
+                Ok(active)
+            });
+            changed |= prior != (stream.live, stream.height, stream.touch);
             if matches!(result, Ok(true)) {
                 return true;
             }

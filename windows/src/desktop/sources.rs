@@ -263,6 +263,59 @@ fn session_source(slot: u32, excluded: &[[u16; 32]]) -> Option<[u16; 32]> {
     None
 }
 
+fn coordinate(origin: i32, length: u32, fraction: u16) -> i32 {
+    origin + ((u64::from(fraction) * u64::from(length.saturating_sub(1)) + 32767) / 65535) as i32
+}
+
+// A phone can click only its own currently attached Zenden output. The helper
+// never receives input events. Reject cloned, missing and non-16:9 displays.
+pub(super) fn tap(name: [u16; 32], x: u16, y: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let Ok(mut other) = monitor_names() else {
+        return false;
+    };
+    if !other.contains(&name) {
+        return false;
+    }
+    other.retain(|n| *n != name);
+    if session_source(1, &other) != Some(name) {
+        return false;
+    }
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // EnumDisplaySettings returns physical pixels and the display arm of the union.
+    unsafe {
+        if !EnumDisplaySettingsW(PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+            || mode.dmPelsWidth == 0
+            || mode.dmPelsWidth * 9 != mode.dmPelsHeight * 16
+        {
+            return false;
+        }
+        let pos = mode.Anonymous1.Anonymous2.dmPosition;
+        let px = coordinate(pos.x, mode.dmPelsWidth, x);
+        let py = coordinate(pos.y, mode.dmPelsHeight, y);
+        if SetPhysicalCursorPos(px, py).is_err() {
+            return false;
+        }
+        let mut cursor = windows::Win32::Foundation::POINT::default();
+        if GetPhysicalCursorPos(&mut cursor).is_err() || cursor.x != px || cursor.y != py {
+            return false;
+        }
+        let events = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        });
+        SendInput(&events, std::mem::size_of::<INPUT>() as i32) == 2
+    }
+}
+
 pub(super) fn known_extension(
     owner: HWND,
     baseline: &[[u16; 32]],
@@ -353,6 +406,12 @@ pub(super) fn selected(
 #[cfg(test)]
 mod tests {
     use super::{preferred_mode, session_adapter};
+    #[test]
+    fn taps_stay_in_negative_and_positive_monitor_bounds() {
+        assert_eq!(super::coordinate(-1280, 1280, 0), -1280);
+        assert_eq!(super::coordinate(-1280, 1280, 65535), -1);
+        assert_eq!(super::coordinate(1920, 1280, 65535), 3199);
+    }
     #[test]
     fn match_only_the_requested_zenden_instance() {
         assert!(session_adapter(r"\\?\SWD#Zenden#AndroidDisplay1#{abc}", 1));

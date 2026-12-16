@@ -127,3 +127,16 @@ length zero and the next expected sequence is an idle heartbeat. It consumes no
 sequence number and lets both sides detect a disconnected sender during a static
 desktop. EOF ends the video session. The Android receiver can accept another
 connection while the user keeps the listener open.
+
+For PC-to-Android playback, USB capability bit 5 enables live controls for HD
+profiles. The receiver supports both dimensions at the negotiated cadence.
+Windows emits ZDR1 before the first frame of each format segment with an eight-byte
+body of two big-endian u32 values for width and height. Allowed dimensions are
+960 × 540 and 1280 × 720. The record uses the next video sequence without advancing
+it. The following access unit includes decoder configuration and an intra frame.
+
+In reverse, the receiver can send a five-byte record on the authenticated USB
+socket. Opcode 1 requests 540p and opcode 2 requests 720p, each with four zero
+bytes. Opcode 3 carries consecutive big-endian u16 fractions for X and Y. Windows
+checks the active output and explicit touch consent before applying a left click.
+No input is handled by the elevated display helper.

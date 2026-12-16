@@ -96,6 +96,12 @@ impl Target {
 
     pub(crate) fn with_rate(mut self, rate: VideoRate) -> Self {
         self.session = match rate {
+            // Interactive receivers need both AVC modes at the selected cadence.
+            VideoRate::Fast | VideoRate::FastLight
+                if self.capabilities & 33 == 33 && self.capabilities & 24 != 24 =>
+            {
+                Session::Smooth
+            }
             VideoRate::Fast if self.capabilities & 8 != 0 => Session::Fast,
             VideoRate::Fast | VideoRate::FastLight if self.capabilities & 16 != 0 => {
                 Session::FastLight
@@ -110,6 +116,14 @@ impl Target {
         self
     }
 
+    pub(crate) fn interactive(self) -> bool {
+        self.capabilities & 32 != 0
+            && match self.session {
+                Session::Fast | Session::FastLight => self.capabilities & 24 == 24,
+                Session::Smooth | Session::Hd => true,
+                _ => false,
+            }
+    }
     pub(crate) fn phone(mut self) -> Result<Self> {
         if self.capabilities & 2 == 0 {
             return Err(Error::new(
@@ -261,6 +275,19 @@ impl Target {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_controls_require_negotiation_and_both_fast_sizes() {
+        for (caps, fps, live) in [
+            (25, 60, false),
+            (57, 60, true),
+            (49, 30, true),
+            (41, 30, true),
+        ] {
+            let t = Target::automatic(7801, 1, ([0; 16], true, caps)).with_rate(VideoRate::Fast);
+            assert_eq!(t.interactive(), live);
+            assert_eq!(t.video_settings().unwrap().fps, fps);
+        }
+    }
     #[test]
     fn fast_profile_falls_back_to_the_receivers_supported_rate() {
         for (capabilities, expected) in [(9, 60), (1, 30), (0, 15)] {

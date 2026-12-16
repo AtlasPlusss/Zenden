@@ -57,6 +57,10 @@ impl Readback {
         })
     }
 
+    pub(crate) fn set_bounds(&mut self, width: usize, height: usize) {
+        self.profile.width = width;
+        self.profile.height = height;
+    }
     pub(crate) fn resize(&mut self, size: SizeInt32) {
         self.staging = None;
         self.size = size;

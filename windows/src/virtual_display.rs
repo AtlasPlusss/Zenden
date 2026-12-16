@@ -23,9 +23,9 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess,
-    PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects,
-    WaitForSingleObject,
+    CreateEventW, CreateSemaphoreW, EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW,
+    OpenProcess, OpenSemaphoreW, PROCESS_SYNCHRONIZE, ReleaseSemaphore, ResetEvent,
+    SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -183,27 +183,32 @@ fn stage_embedded_package() -> Result<()> {
 }
 
 /// The elevated helper owns the device. This handle owns cancellation and observes readiness.
-pub(crate) struct DisplayProcess {
+pub(crate) struct DisplayProcess(std::rc::Rc<DisplayBroker>);
+pub(crate) struct DisplayBroker {
+    request: OwnedHandle,
+    idle: OwnedHandle,
     stop: OwnedHandle,
     ready: OwnedHandle,
     process: OwnedHandle,
 }
 
-impl DisplayProcess {
-    pub(crate) fn launch(owner: HWND, count: u8) -> Result<Self> {
+impl DisplayBroker {
+    pub(crate) fn launch(owner: HWND) -> Result<Self> {
         let mut nonce = [0u8; 16];
         // Use a fresh name for each launch so an earlier helper cannot signal this session.
         unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
         let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
         let (stop_name, ready_name) = event_names(&nonce);
         let path = HSTRING::from(std::env::current_exe()?.as_os_str());
-        let parameters = HSTRING::from(format!(
-            "--display-helper {} {count} {nonce}",
-            std::process::id()
-        ));
+        let parameters = HSTRING::from(format!("--display-helper {} {nonce}", std::process::id()));
         // All string buffers stay live through ShellExecuteExW. No child window is opened.
         unsafe {
-            let stop = OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &stop_name)?.0);
+            let (request_name, idle_name) = broker_names(&nonce);
+            let request =
+                OwnedHandle::from_raw_handle(CreateSemaphoreW(None, 0, 255, &request_name)?.0);
+            let idle = OwnedHandle::from_raw_handle(CreateEventW(None, true, true, &idle_name)?.0);
+            let stop =
+                OwnedHandle::from_raw_handle(CreateEventW(None, false, false, &stop_name)?.0);
             let ready =
                 OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &ready_name)?.0);
             let mut launch = SHELLEXECUTEINFOW {
@@ -225,6 +230,8 @@ impl DisplayProcess {
             }
             let process = OwnedHandle::from_raw_handle(launch.hProcess.0);
             Ok(Self {
+                request,
+                idle,
                 stop,
                 ready,
                 process,
@@ -232,10 +239,36 @@ impl DisplayProcess {
         }
     }
 
+    pub(crate) fn start(self: &std::rc::Rc<Self>, count: u8) -> Result<DisplayProcess> {
+        if count == 0 {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        // Only one shared adapter may be active. The helper signals idle after dropping it.
+        unsafe {
+            if WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 0) != WAIT_TIMEOUT {
+                return Err(Error::new(
+                    E_FAIL,
+                    "El asistente terminó. Vuelve a abrir Zenden.",
+                ));
+            }
+            if WaitForSingleObject(HANDLE(self.idle.as_raw_handle()), 2500) != WAIT_OBJECT_0 {
+                return Err(Error::new(
+                    E_FAIL,
+                    "La pantalla anterior se está cerrando. Vuelve a intentarlo.",
+                ));
+            }
+            ResetEvent(HANDLE(self.idle.as_raw_handle()))?;
+            ResetEvent(HANDLE(self.ready.as_raw_handle()))?;
+            ReleaseSemaphore(HANDLE(self.request.as_raw_handle()), i32::from(count), None)?;
+        }
+        Ok(DisplayProcess(self.clone()))
+    }
+}
+impl DisplayProcess {
     pub(crate) fn ready(&self) -> Result<bool> {
         // These are owned event and process handles. Poll without blocking the UI.
         unsafe {
-            let process = HANDLE(self.process.as_raw_handle());
+            let process = HANDLE(self.0.process.as_raw_handle());
             match WaitForSingleObject(process, 0) {
                 WAIT_TIMEOUT => {}
                 WAIT_OBJECT_0 => {
@@ -250,7 +283,7 @@ impl DisplayProcess {
                 }
                 _ => return Err(Error::from_thread()),
             }
-            match WaitForSingleObject(HANDLE(self.ready.as_raw_handle()), 0) {
+            match WaitForSingleObject(HANDLE(self.0.ready.as_raw_handle()), 0) {
                 WAIT_OBJECT_0 => Ok(true),
                 WAIT_TIMEOUT => Ok(false),
                 _ => Err(Error::from_thread()),
@@ -261,7 +294,7 @@ impl DisplayProcess {
 
 impl Drop for DisplayProcess {
     fn drop(&mut self) {
-        let _ = unsafe { SetEvent(HANDLE(self.stop.as_raw_handle())) };
+        let _ = unsafe { SetEvent(HANDLE(self.0.stop.as_raw_handle())) };
     }
 }
 
@@ -299,16 +332,24 @@ impl Drop for MonitorOptions {
     }
 }
 
-pub(crate) fn run_helper(pid: &str, count: &str, nonce: &str) -> Result<()> {
+fn broker_names(nonce: &str) -> (HSTRING, HSTRING) {
+    (
+        HSTRING::from(format!(r"Local\Zenden-display-{nonce}-count")),
+        HSTRING::from(format!(r"Local\Zenden-display-{nonce}-idle")),
+    )
+}
+pub(crate) fn run_helper(pid: &str, nonce: &str) -> Result<()> {
+    run_requests(pid, nonce, serve_adapter)
+}
+fn run_requests(
+    pid: &str,
+    nonce: &str,
+    mut serve: impl FnMut([HANDLE; 2], HANDLE, u8) -> Result<()>,
+) -> Result<()> {
     let pid = pid
         .parse::<u32>()
         .ok()
         .filter(|&id| id != 0)
-        .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
-    let count = count
-        .parse::<u8>()
-        .ok()
-        .filter(|slot| *slot > 0)
         .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
     if nonce.len() != 32 || !nonce.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return Err(Error::from_hresult(E_INVALIDARG));
@@ -322,7 +363,38 @@ pub(crate) fn run_helper(pid: &str, count: &str, nonce: &str) -> Result<()> {
             OwnedHandle::from_raw_handle(OpenEventW(EVENT_MODIFY_STATE, false, &ready)?.0),
         )
     };
-    let exits = [HANDLE(parent.as_raw_handle()), HANDLE(stop.as_raw_handle())];
+    let (request_name, idle_name) = broker_names(nonce);
+    // Random session names identify synchronization objects created by the UI.
+    let (request, idle) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(
+                OpenSemaphoreW(SYNCHRONIZATION_SYNCHRONIZE, false, &request_name)?.0,
+            ),
+            OwnedHandle::from_raw_handle(OpenEventW(EVENT_MODIFY_STATE, false, &idle_name)?.0),
+        )
+    };
+    let parent = HANDLE(parent.as_raw_handle());
+    let request = HANDLE(request.as_raw_handle());
+    loop {
+        // The sole request value is a bounded monitor count, never a command or path.
+        match unsafe { WaitForMultipleObjects(&[parent, request], false, u32::MAX) } {
+            WAIT_OBJECT_0 => return Ok(()),
+            value if value.0 == WAIT_OBJECT_0.0 + 1 => {}
+            _ => return Err(Error::from_thread()),
+        }
+        let mut count = 1u8;
+        while count < u8::MAX && unsafe { WaitForSingleObject(request, 0) } == WAIT_OBJECT_0 {
+            count += 1;
+        }
+        serve(
+            [parent, HANDLE(stop.as_raw_handle())],
+            HANDLE(ready.as_raw_handle()),
+            count,
+        )?;
+        unsafe { SetEvent(HANDLE(idle.as_raw_handle()))? };
+    }
+}
+fn serve_adapter(exits: [HANDLE; 2], ready: HANDLE, count: u8) -> Result<()> {
     // Cancel if the original desktop exited or stopped, even during driver preparation.
     if unsafe { WaitForMultipleObjects(&exits, false, 0) } != WAIT_TIMEOUT {
         return Ok(());
@@ -344,7 +416,7 @@ pub(crate) fn run_helper(pid: &str, count: &str, nonce: &str) -> Result<()> {
             _ => return Ok(()),
         }
     }
-    unsafe { SetEvent(HANDLE(ready.as_raw_handle()))? };
+    unsafe { SetEvent(ready)? };
     // Handle-owned PnP lifetime ends on Stop, host exit or helper failure.
     if unsafe { WaitForMultipleObjects(&exits, false, u32::MAX) } == WAIT_FAILED {
         return Err(Error::from_thread());
@@ -415,4 +487,64 @@ unsafe extern "system" fn on_created(
     // SwDeviceCreate received the stable box pointer owned by VirtualDisplay.
     let result = unsafe { &*context.cast::<OnceLock<HRESULT>>() };
     let _ = result.set(status);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reuse_helper_for_one_then_three_screens() -> Result<()> {
+        let nonce = format!("{:032x}", std::process::id());
+        let (stop_name, ready_name) = event_names(&nonce);
+        let (request_name, idle_name) = broker_names(&nonce);
+        // These handles use the real local IPC names but a simulated adapter.
+        let broker = unsafe {
+            std::rc::Rc::new(DisplayBroker {
+                stop: OwnedHandle::from_raw_handle(CreateEventW(None, false, false, &stop_name)?.0),
+                ready: OwnedHandle::from_raw_handle(
+                    CreateEventW(None, true, false, &ready_name)?.0,
+                ),
+                request: OwnedHandle::from_raw_handle(
+                    CreateSemaphoreW(None, 0, 255, &request_name)?.0,
+                ),
+                idle: OwnedHandle::from_raw_handle(CreateEventW(None, true, true, &idle_name)?.0),
+                process: OwnedHandle::from_raw_handle(
+                    OpenProcess(PROCESS_SYNCHRONIZE, false, std::process::id())?.0,
+                ),
+            })
+        };
+        let thread = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let _ = run_requests(
+                &std::process::id().to_string(),
+                &nonce,
+                |exits, ready, count| {
+                    seen.push(count);
+                    unsafe {
+                        SetEvent(ready)?;
+                        assert_eq!(
+                            WaitForMultipleObjects(&exits, false, 3000).0,
+                            WAIT_OBJECT_0.0 + 1
+                        );
+                    }
+                    if seen.len() == 2 {
+                        return Err(Error::from_hresult(E_FAIL));
+                    }
+                    Ok(())
+                },
+            );
+            seen
+        });
+        assert!(broker.start(0).is_err());
+        for count in [1, 3] {
+            let session = broker.start(count)?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !session.ready()? {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(thread.join().unwrap(), [1, 3]);
+        Ok(())
+    }
 }

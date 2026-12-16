@@ -15,8 +15,8 @@ repository root on Windows, build it with:
 2. In the PC map, select the device node, open **Compartir pantalla**, then choose
    **Compartir ventana** or **Compartir pantalla completa**. Select the source and
    click **Transmitir selección**. Zenden pairs automatically over ADB.
-3. For an independent display, choose **Extender escritorio** inside the same
-   sharing menu and approve the Windows administrator prompt. Zenden identifies and streams an unused virtual output automatically.
+3. For an independent display, choose **Extender escritorio** for the device node. Approve the Windows prompt when
+   opening Zenden so the helper can prepare outputs as needed.
 4. On Android, double-tap the video to show **Rellenar pantalla**,
    **Volver al vídeo**, or **Salir de la transmisión**. You can also click
    **Detener** on Windows. The last extended stream releases the virtual adapter.
@@ -28,12 +28,15 @@ enable permanent publisher trust or test signing. Only Windows needs the driver.
 The Android receiver displays the negotiated video dimensions in the double-tap
 menu. Explicit embedded IddCx builds remain available for the [lab](../docs/IDDCX-LAB.md).
 
-Connect and authorize all devices before starting the first extension. Select
-each node in the same window and repeat step 3. Five nodes fit per page.
-The number next to the model identifies the node, not the Windows display number.
-Stop affects the selected stream. While any extension remains active its adapter
-retains all outputs, including idle ones. If a later arrival needs a new output
-and none is available, stop all extensions and start again with all devices connected.
+Select each device in the same window. Five nodes fit per page. If all virtual
+outputs are in use, **Ampliar y extender** rebuilds the group. Video may pause
+briefly and Windows may rearrange application windows. Stopping a single stream
+releases its output for reuse until the last extension closes the adapter.
+
+Choose 540p or 720p during playback from the selected PC node or the Android
+double-tap menu. On the PC, **Activar toque** enables single taps for the selected
+extended screen. Each session starts with touch disabled.
+
 Multiple outputs require the default driver location to be unused. Zenden never
 overwrites a pre-existing C:\VirtualDisplayDriver directory.
 The current apps offer 720p at 15, 30 or 60 fps and a lighter 540p at 60 fps

@@ -204,3 +204,9 @@ detached worktree was observed and left untouched.
 - Master Agent, primary worktree, feature/task-023-device-graph synchronized
   to develop ff12202 after PR #18. Windows USB, UI, virtual display and docs.
   No protocol or receiver change. In review.
+
+## Live USB controls — TASK-024
+
+- Master Agent, primary worktree, feature/task-024-live-controls synchronized
+  to develop 5714248 after PR #19. Windows and Android USB, display lifecycle,
+  documentation and validation. No secondary worktree.

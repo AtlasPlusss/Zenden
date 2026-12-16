@@ -19,6 +19,8 @@ type Frame = (Image, Instant);
 
 #[derive(Default)]
 struct Queue {
+    control: Option<(Control, Instant)>,
+    height: Option<usize>,
     input: Option<Frame>,
     output: Option<Frame>,
     replaced: u64,
@@ -30,6 +32,10 @@ struct Queue {
 
 type Mailbox = (Mutex<Queue>, Condvar);
 
+pub(crate) enum Control {
+    Resize(usize),
+    Tap(u16, u16),
+}
 enum Input {
     Frame(Frame, u64),
     Idle,
@@ -50,7 +56,13 @@ impl Worker {
     pub(crate) fn start_android(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
-                let stream = BufWriter::with_capacity(128 * 1024, target.connect()?);
+                let stream = target.connect()?;
+                if target.interactive()
+                    && let Some(settings) = target.video_settings()
+                {
+                    return interactive_session(mailbox, stream, settings);
+                }
+                let stream = BufWriter::with_capacity(128 * 1024, stream);
                 let heartbeat = Some(Duration::from_millis(750));
                 match target.video_settings() {
                     Some(settings) if settings.width == LIGHT_WIDTH => {
@@ -78,6 +90,24 @@ impl Worker {
         )
     }
 
+    pub(crate) fn control(&self) -> Option<Control> {
+        self.mailbox
+            .0
+            .lock()
+            .ok()?
+            .control
+            .take()
+            .filter(|(_, when)| when.elapsed() < Duration::from_millis(350))
+            .map(|(command, _)| command)
+    }
+    pub(crate) fn resize(&self, height: usize) -> Result<()> {
+        self.mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("USB queue failed"))?
+            .height = Some(height);
+        Ok(())
+    }
     pub(crate) fn start_phone(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
@@ -271,6 +301,185 @@ fn encode_loop(mailbox: &Mailbox) -> Result<()> {
     Ok(())
 }
 
+fn control_record(packet: [u8; 5]) -> Option<Control> {
+    match packet {
+        [1, 0, 0, 0, 0] => Some(Control::Resize(LIGHT_HEIGHT)),
+        [2, 0, 0, 0, 0] => Some(Control::Resize(HD_HEIGHT)),
+        [3, a, b, c, d] => Some(Control::Tap(
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+        )),
+        _ => None,
+    }
+}
+
+fn interactive_session(
+    mailbox: &Mailbox,
+    stream: std::net::TcpStream,
+    settings: Settings,
+) -> Result<()> {
+    let mut incoming = stream.try_clone()?;
+    incoming.set_read_timeout(Some(Duration::from_millis(200)))?;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let finished = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let reader = thread::Builder::new()
+            .name("zenden-controls".into())
+            .spawn_scoped(scope, || {
+                let mut packet = [0; 5];
+                let mut offset = 0;
+                while !finished.load(Ordering::Acquire) {
+                    match incoming.read(&mut packet[offset..]) {
+                        Ok(0) => break,
+                        Ok(n) => offset += n,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                    if offset < packet.len() {
+                        continue;
+                    }
+                    offset = 0;
+                    let Some(command) = control_record(packet) else {
+                        break;
+                    };
+                    let Ok(mut queue) = mailbox.0.lock() else {
+                        break;
+                    };
+                    if queue.stopped {
+                        break;
+                    }
+                    queue.control = Some((command, Instant::now()));
+                    drop(queue);
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })?;
+        let result = encode_live(mailbox, &stream, settings);
+        finished.store(true, Ordering::Release);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        reader
+            .join()
+            .map_err(|_| failure("USB control reader stopped"))?;
+        result
+    })
+}
+
+fn format_header(sequence: u64, settings: Settings) -> [u8; 24] {
+    let mut header = [0u8; 24];
+    header[..4].copy_from_slice(b"ZDR1");
+    header[4..12].copy_from_slice(&sequence.to_be_bytes());
+    header[12..16].copy_from_slice(&8u32.to_be_bytes());
+    header[16..20].copy_from_slice(&(settings.width as u32).to_be_bytes());
+    header[20..].copy_from_slice(&(settings.height as u32).to_be_bytes());
+    header
+}
+
+fn encode_live(mailbox: &Mailbox, stream: impl Write, mut settings: Settings) -> Result<()> {
+    let mut writer = BufWriter::with_capacity(128 * 1024, stream);
+    let mut encoder = StreamEncoder::new(settings)?;
+    let mut canvas = vec![0; HD_WIDTH * HD_HEIGHT * 4];
+    let mut nv12 = vec![0; HD_WIDTH * HD_HEIGHT * 3 / 2];
+    let mut sequence = 0;
+    let mut previous = None;
+    let mut announce = true;
+    let mut last_change = None;
+    loop {
+        let input = next_input(mailbox, Some(Duration::from_millis(500)))?;
+        if matches!(input, Input::Stopped) {
+            return Ok(());
+        }
+        let (height, generation) = {
+            let mut q = mailbox.0.lock().map_err(|_| failure("USB queue failed"))?;
+            let allowed = last_change
+                .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500));
+            (if allowed { q.height.take() } else { None }, q.generation)
+        };
+        if let Some(h) = height
+            && h != settings.height
+        {
+            settings.height = h;
+            settings.width = if h == HD_HEIGHT {
+                HD_WIDTH
+            } else {
+                LIGHT_WIDTH
+            };
+            settings.bitrate = if h == HD_HEIGHT && settings.fps == 60 {
+                10_000_000
+            } else {
+                6_000_000
+            };
+            encoder = StreamEncoder::new(settings)?;
+            last_change = Some(Instant::now());
+            announce = true;
+        }
+        match input {
+            Input::Frame((image, _), g) if g == generation => previous = Some((image, g)),
+            _ if !announce || !matches!(&previous,Some((_,g)) if *g==generation) => {
+                private_pipe::write_heartbeat(&mut writer, sequence)?;
+                writer.flush()?;
+                continue;
+            }
+            _ => {}
+        }
+        let Some((image, _)) = &previous else {
+            continue;
+        };
+        let len = settings.width * settings.height;
+        let pixels = &mut canvas[..len * 4];
+        let bytes = &mut nv12[..len * 3 / 2];
+        if settings.height == HD_HEIGHT {
+            fit::<HD_WIDTH, HD_HEIGHT>(image, pixels);
+            convert_bgra::<HD_WIDTH, HD_HEIGHT>(pixels, bytes);
+        } else {
+            fit::<LIGHT_WIDTH, LIGHT_HEIGHT>(image, pixels);
+            convert_bgra::<LIGHT_WIDTH, LIGHT_HEIGHT>(pixels, bytes);
+        }
+        let unit = encoder.push(
+            bytes,
+            private_pipe::timestamp(sequence, settings)?,
+            HD_MAX_FRAME,
+        )?;
+        if announce {
+            writer.write_all(&format_header(sequence, settings))?;
+            announce = false;
+        }
+        private_pipe::write_frame(&mut writer, sequence, &unit, HD_MAX_FRAME)?;
+        writer.flush()?;
+        sequence += 1;
+        mailbox
+            .0
+            .lock()
+            .map_err(|_| failure("USB queue failed"))?
+            .sent = sequence;
+    }
+}
+
+// Frames already in the readback queue can have the previous profile's bounds.
+fn fit<const W: usize, const H: usize>(image: &Image, canvas: &mut [u8]) {
+    if image.width <= W && image.height <= H {
+        letterbox::<W, H>(image, canvas);
+        return;
+    }
+    let width = W.min(image.width * H / image.height).max(1);
+    let height = H.min(image.height * W / image.width).max(1);
+    canvas.fill(0);
+    for y in 0..height {
+        for x in 0..width {
+            let src = ((y * image.height / height) * image.width + x * image.width / width) * 4;
+            let dst = ((y + (H - height) / 2) * W + x + (W - width) / 2) * 4;
+            canvas[dst..dst + 4].copy_from_slice(&image.pixels[src..src + 4]);
+        }
+    }
+}
+
 fn encode_pipe<const W: usize, const H: usize>(
     mailbox: &Mailbox,
     mut writer: impl Write,
@@ -452,6 +661,79 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn live_resize_and_control_use_one_connection() -> Result<()> {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_secs(6)))?;
+        let (server, _) = listener.accept()?;
+        let worker = Worker::spawn(
+            move |m| interactive_session(m, server, SMOOTH_SETTINGS),
+            None,
+        )?;
+        worker.offer((
+            Image {
+                width: HD_WIDTH,
+                height: HD_HEIGHT,
+                pixels: vec![120; HD_WIDTH * HD_HEIGHT * 4],
+            },
+            Instant::now(),
+        ))?;
+        let mut frame = Vec::new();
+        for (seq, h) in [(0, 720u32), (1, 540), (2, 720)] {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut seen = false;
+            loop {
+                assert!(Instant::now() < deadline, "no frame {seq}");
+                match private_pipe::read_record(&mut client, seq, &mut frame, HD_MAX_FRAME, true)? {
+                    Some(private_pipe::Record::Format(d)) => {
+                        assert_eq!(d[4..], h.to_be_bytes());
+                        seen = true;
+                    }
+                    Some(private_pipe::Record::Video(0)) => continue,
+                    Some(private_pipe::Record::Video(_)) => {
+                        assert!(seen);
+                        assert!(
+                            frame
+                                .windows(5)
+                                .any(|b| b[..4] == [0, 0, 0, 1] && b[4] & 31 == 7)
+                        );
+                        break;
+                    }
+                    None => panic!("connection closed"),
+                }
+            }
+            if seq == 0 {
+                client.write_all(&[1, 0, 0, 0, 0])?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    if let Some(Control::Resize(540)) = worker.control() {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                worker.resize(540)?;
+            } else if seq == 1 {
+                worker.resize(720)?;
+            }
+        }
+        assert!(matches!(
+            control_record([3, 0, 1, 255, 255]),
+            Some(Control::Tap(1, 65535))
+        ));
+        assert!(control_record([2, 0, 0, 0, 1]).is_none());
+        assert!(control_record([9, 0, 0, 0, 0]).is_none());
+        let thread = worker.stop().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !thread.is_finished() {
+            assert!(Instant::now() < deadline, "worker did not stop");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread.join().unwrap();
+        Ok(())
+    }
     #[test]
     fn usb_hd_profile_round_trips_a_720p_frame() -> Result<()> {
         use crate::codec::{StreamDecoder, convert_nv12};
