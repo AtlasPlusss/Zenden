@@ -2,7 +2,7 @@ use crate::{codec::Settings, preview::Profile};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
@@ -72,6 +72,7 @@ pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     port: u16,
+    wifi: Option<crate::lan::Pairing>,
     key: [u8; 16],
     pub(crate) slot: u32,
     session: Session,
@@ -87,6 +88,7 @@ impl Target {
         let session = if hd { Session::Hd } else { Session::Legacy };
         Self {
             port,
+            wifi: None,
             slot,
             key,
             session,
@@ -94,6 +96,23 @@ impl Target {
         }
     }
 
+    pub(crate) fn wifi(slot: u32, pairing: crate::lan::Pairing) -> Self {
+        let mut target = Self::automatic(7802, slot, (pairing.key, true, 7));
+        target.wifi = Some(pairing);
+        target
+    }
+
+    pub(crate) fn is_wifi(self) -> bool {
+        self.wifi.is_some()
+    }
+
+    pub(crate) fn connect_wifi(self) -> Result<crate::lan::Stream> {
+        let pairing = self.wifi.ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+        let mut stream = crate::lan::Stream::connect(pairing, Duration::from_secs(5))
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+        self.authenticate(&mut stream)?;
+        Ok(stream)
+    }
     pub(crate) fn with_rate(mut self, rate: VideoRate) -> Self {
         self.session = match rate {
             // Interactive receivers need both AVC modes at the selected cadence.
@@ -195,6 +214,7 @@ impl Target {
             .ok_or_else(|| Error::new(E_INVALIDARG, "Invalid Android display number"))?;
         Ok(Self {
             port,
+            wifi: None,
             key,
             slot,
             session: Session::Legacy,
@@ -210,6 +230,11 @@ impl Target {
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
 
+        self.authenticate(&mut stream)?;
+        Ok(stream)
+    }
+
+    fn authenticate(self, stream: &mut (impl Read + Write)) -> Result<()> {
         let mut hello = [0; 36];
         let (version, receiver_role, sender_role): (&[u8; 4], &[u8], &[u8]) = match self.session {
             Session::Legacy => (b"ZDA1", b"receiver", b"sender"),
@@ -224,6 +249,7 @@ impl Target {
         // Only the filled nonce buffer is passed to the system RNG.
         unsafe { BCryptGenRandom(None, &mut hello[4..], BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
         stream.write_all(&hello)?;
+        stream.flush()?;
         let mut response = [0; 64];
         stream.read_exact(&mut response)?;
         let mut nonces = [0; 64];
@@ -242,6 +268,7 @@ impl Target {
             ));
         }
         stream.write_all(&self.proof(sender_role, &nonces)?)?;
+        stream.flush()?;
         let mut ready = [0; 1];
         stream.read_exact(&mut ready)?;
         if ready != [1] {
@@ -251,7 +278,7 @@ impl Target {
             )
             .into());
         }
-        Ok(stream)
+        Ok(())
     }
 
     fn proof(self, role: &[u8], nonces: &[u8; 64]) -> Result<[u8; 32]> {

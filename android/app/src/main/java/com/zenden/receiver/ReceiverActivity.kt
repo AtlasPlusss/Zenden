@@ -32,7 +32,9 @@ import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 
 class ReceiverActivity : Activity(), SurfaceHolder.Callback {
-    private enum class Mode { USB, PATTERN, MANUAL }
+    private enum class Mode { USB, WIFI, PATTERN, MANUAL }
+    private var wifiPairing: WifiPairing? = null
+    private var preparingWifi = false
 
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
@@ -152,32 +154,59 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             setTextIsSelectable(true)
         }
         card.addView(pairing)
-        listen = button("Conectar por USB", primary = true) {
-            if (session != null) stopSession("Desconectado. Puedes volver a conectar.")
-            else {
-                listenOnOpen = true
-                startSession(Mode.USB)
+        pairing.setOnClickListener {
+            val code = pairing.text.toString()
+            if (code.isNotBlank()) {
+                val clip = android.content.ClipData.newPlainText("Código Zenden", code)
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                Toast.makeText(this, "Código copiado", Toast.LENGTH_SHORT).show()
             }
         }
-        card.addView(listen)
-        options = button("Opciones") {
-            PopupMenu(this, options).apply {
-                menu.add("Probar patrón").setOnMenuItemClickListener { switchMode(Mode.PATTERN); true }
-                menu.add("Enlace manual").setOnMenuItemClickListener { switchMode(Mode.MANUAL); true }
-            }.show()
-        }
-        share = button("Compartir con PC") {
+        share = actionTile("Compartir teléfono", R.drawable.tile_phone, 0xff5d36ad.toInt()) {
             if (sharing || PhoneShareService.active) {
                 stopService(Intent(this, PhoneShareService::class.java))
-                status.text = "Deteniendo la pantalla compartida…"
+                pairing.text = ""
+                pairing.visibility = View.GONE
             } else {
-                val manager = getSystemService(MediaProjectionManager::class.java)
-                @Suppress("DEPRECATION")
-                startActivityForResult(manager.createScreenCaptureIntent(), 41)
+                connectionMenu(share) { wifi ->
+                    if (wifi) prepareWifi { requestProjection() }
+                    else { wifiPairing = null; requestProjection() }
+                }
             }
         }
-        card.addView(share)
-        card.addView(options)
+        listen = actionTile("Compartir PC", R.drawable.tile_pc, 0xff343e83.toInt()) {
+            connectionMenu(listen) { wifi ->
+                if (wifi) prepareWifi { switchMode(Mode.WIFI) }
+                else { wifiPairing = null; switchMode(Mode.USB) }
+            }
+        }
+        options = actionTile("Opciones", R.drawable.tile_options, 0xff4e345f.toInt()) {
+            PopupMenu(this, options).apply {
+                if (session != null) menu.add("Desconectar").setOnMenuItemClickListener {
+                    stopSession("Desconectado."); true
+                }
+                menu.add("Probar patrón").setOnMenuItemClickListener { switchMode(Mode.PATTERN); true }
+                menu.add("Enlace manual USB").setOnMenuItemClickListener { switchMode(Mode.MANUAL); true }
+            }.show()
+        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(share, listen, options).forEachIndexed { index, tile ->
+            actions.addView(tile, LinearLayout.LayoutParams(0, dp(108), 1f).apply {
+                if (index > 0) marginStart = dp(8)
+            })
+        }
+        actions.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val width = (right - left - dp(16)) / 3
+            if (width > 0 && share.layoutParams.height != width) {
+                for (tile in listOf(share, listen, options)) {
+                    tile.layoutParams = tile.layoutParams.apply { height = width }
+                }
+            }
+        }
+        card.addView(actions)
 
         menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -218,10 +247,55 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         updateButtons()
     }
 
+    private fun actionTile(title: String, icon: Int, color: Int, action: () -> Unit): Button =
+        button(title, action = action).apply {
+            textSize = 13f
+            isAllCaps = false
+            setPadding(dp(3), dp(8), dp(3), dp(8))
+            setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0)
+            compoundDrawablePadding = dp(4)
+            gravity = Gravity.CENTER
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x36ffffff),
+                rounded(color, 16, Palette.outline), null
+            )
+        }
+
+    private fun connectionMenu(anchor: View, select: (Boolean) -> Unit) {
+        PopupMenu(this, anchor).apply {
+            menu.add("Wi-Fi local").setOnMenuItemClickListener { select(true); true }
+            menu.add("USB").setOnMenuItemClickListener { select(false); true }
+        }.show()
+    }
+
+    private fun prepareWifi(ready: () -> Unit) {
+        if (preparingWifi) return
+        preparingWifi = true
+        status.text = "Preparando Wi-Fi…"
+        Thread({
+            val result = runCatching { WifiPairing.prepare(applicationContext) }
+            runOnUiThread {
+                preparingWifi = false
+                if (!foreground || isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    wifiPairing = it
+                    ready()
+                }.onFailure { status.text = "Wi-Fi local no disponible. Conéctate a la misma red que el PC." }
+            }
+        }, "zenden-wifi-identity").start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestProjection() {
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(manager.createScreenCaptureIntent(), 41)
+    }
+
     @Deprecated("Uses the MediaProjection system consent result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 41 || resultCode != RESULT_OK || data == null) return
+        if (requestCode != 41) return
+        if (resultCode != RESULT_OK || data == null) { wifiPairing = null; return }
         listenOnOpen = false
         pendingProjection = data
         if (session == null) startPendingProjection()
@@ -238,14 +312,19 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private fun startSharing(data: Intent) {
         sharing = true
         shareStartedAt = android.os.SystemClock.elapsedRealtime()
+        val wifi = wifiPairing
+        wifiPairing = null
+        PhoneShareService.pendingWifi = wifi
         val service = Intent(this, PhoneShareService::class.java).putExtra(PhoneShareService.CONSENT, data)
         try {
             startForegroundService(service)
         } catch (_: RuntimeException) {
+            PhoneShareService.pendingWifi = null
             finishSharing()
             return
         }
-        status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
+        if (wifi != null) showWifiCode(wifi)
+        else status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
         updateButtons()
         updates.removeCallbacks(watchSharing)
         updates.post(watchSharing)
@@ -254,6 +333,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private fun finishSharing() {
         sharing = false
         listenOnOpen = true
+        pairing.visibility = View.GONE
+        pairing.text = ""
         status.text = "Pantalla compartida finalizada."
         updateButtons()
         startIfReady()
@@ -273,15 +354,25 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private fun startSession(mode: Mode) {
         if (!foreground || !surfaceReady || session != null || sharing || PhoneShareService.active) return
         val token = ++generation
+        val wifi = if (mode == Mode.WIFI) wifiPairing else null
+        if (mode == Mode.WIFI && wifi == null) return
+        wifiPairing = null
         val key = if (mode == Mode.MANUAL) AndroidUsbProtocol.newKey() else null
         pairing.text = key?.joinToString("") { "%02x".format(it.toInt() and 0xff) }.orEmpty()
         pairing.visibility = if (key == null) View.GONE else View.VISIBLE
-        status.text = "Preparando el receptor..."
+        if (wifi != null) showWifiCode(wifi) else status.text = "Preparando el receptor…"
         val next = ReceiverSession(
             video.holder.surface,
             key,
             if (mode == Mode.USB) cacheDir else null,
-            onStatus = { message -> runOnUiThread { if (generation == token && !stopping) status.text = message } },
+            wifi,
+            onStatus = { message -> runOnUiThread { if (generation == token && !stopping) {
+                status.text = message
+                if (wifi != null && (message.startsWith("Conectado") || message.endsWith("expiró."))) {
+                    pairing.visibility = View.GONE
+                    pairing.text = ""
+                }
+            } } },
             onVideoSize = { width, height, interactive ->
                 runOnUiThread {
                     if (generation == token && !stopping) {
@@ -302,6 +393,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             onFinished = {
                 runOnUiThread {
                     if (generation == token) {
+                        if (wifi != null) { pairing.text = ""; pairing.visibility = View.GONE }
                         val wasStopping = stopping
                         session = null
                         stopping = false
@@ -373,12 +465,18 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         if (listenOnOpen) startSession(Mode.USB)
     }
 
+    private fun showWifiCode(wifi: WifiPairing) {
+        pairing.text = wifi.code
+        pairing.visibility = View.VISIBLE
+        status.text = "Copia el código. En el PC, elige Añadir por Wi-Fi."
+    }
+
     private fun updateButtons() {
-        listen.text = if (session == null) "Conectar por USB" else "Desconectar"
+        listen.text = "Compartir PC"
         listen.isEnabled = surfaceReady && !stopping && !sharing
         options.isEnabled = surfaceReady && !stopping && !sharing
         share.isEnabled = !stopping
-        share.text = if (sharing) "Detener pantalla compartida" else "Compartir con PC"
+        share.text = if (sharing) "Detener pantalla compartida" else "Compartir teléfono"
     }
 
     override fun onStart() {

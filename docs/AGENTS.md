@@ -32,6 +32,7 @@ The phone must grant platform capture consent for each sharing session.
 The owner approved an initial Kotlin Android receiver in this repository and emulator
 testing. Keep Windows host development first and the Android app scoped to receiver
 validation. Further mobile features require the corresponding product decision.
+The owner approved local Wi-Fi transport for both video directions.
 The owner also approved Android taps as clicks on their assigned Windows
 extended display. Windows-to-Android input control remains outside scope.
 Audio, file transfer, Internet connectivity,
@@ -144,7 +145,7 @@ without verifying ownership and consequences.
 Create specialized agents dynamically only for useful bounded tasks whose coordination
 cost is justified. Available roles include Rust core, capture, media, networking, UI,
 platform, security, QA, performance, DevOps and documentation. Android work is
-limited to the approved Kotlin USB receiver, phone-screen sharing and emulator validation.
+limited to the approved Kotlin receiver, phone-screen sharing, local Wi-Fi and emulator validation.
 An agent is a specialization; a branch/worktree is a task. Use actual available official
 subagent tools; verify CLI configuration/permissions before using alternatives. Never
 invent started sessions, APIs, commands, inter-agent communication or results. If direct

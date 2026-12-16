@@ -8,6 +8,19 @@ repository root on Windows, build it with:
 .\android\gradlew.bat -p android assembleDebug
 ```
 
+## Connect over local Wi-Fi
+
+Connect the PC and Android to the same network. On Android, choose **Compartir PC**
+or **Compartir teléfono**, then **Wi-Fi local**. Android asks for capture consent
+when sending its own screen. Copy the pairing code and paste it in **Añadir Wi-Fi**
+in Windows. Select **Vincular dispositivo**, then choose a Windows source,
+**Extender escritorio**, or **Ver pantalla del móvil**, according to the direction.
+Use a private way to transfer the code. It expires after two minutes or one session.
+
+Wi-Fi uses a local IPv4 connection. Network isolation on guest Wi-Fi can prevent
+connection. The initial Wi-Fi profile is 720p at up to 30 fps from Windows.
+Live resolution switching and taps use USB.
+
 ## Use one Android device as a Windows display over USB
 
 1. Install the debug APK on Android. Connect by USB, enable USB debugging,

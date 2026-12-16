@@ -56,6 +56,18 @@ impl Worker {
     pub(crate) fn start_android(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
+                if target.is_wifi() {
+                    let settings = target
+                        .video_settings()
+                        .ok_or_else(|| failure("Missing Wi-Fi profile"))?;
+                    return encode_pipe::<HD_WIDTH, HD_HEIGHT>(
+                        mailbox,
+                        BufWriter::with_capacity(128 * 1024, target.connect_wifi()?),
+                        settings,
+                        HD_MAX_FRAME,
+                        Some(Duration::from_millis(750)),
+                    );
+                }
                 let stream = target.connect()?;
                 if target.interactive()
                     && let Some(settings) = target.video_settings()
@@ -111,10 +123,16 @@ impl Worker {
     pub(crate) fn start_phone(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
-                let mut stream = target.connect()?;
-                let mut header = [0; 8];
-                stream.read_exact(&mut header)?;
-                decode_phone(mailbox, stream, header, target.phone_resizes())
+                fn receive(mailbox: &Mailbox, mut stream: impl Read, resizes: bool) -> Result<()> {
+                    let mut header = [0; 8];
+                    stream.read_exact(&mut header)?;
+                    decode_phone(mailbox, stream, header, resizes)
+                }
+                if target.is_wifi() {
+                    receive(mailbox, target.connect_wifi()?, true)
+                } else {
+                    receive(mailbox, target.connect()?, target.phone_resizes())
+                }
             },
             None,
         )

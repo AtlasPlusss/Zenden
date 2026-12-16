@@ -140,3 +140,15 @@ socket. Opcode 1 requests 540p and opcode 2 requests 720p, each with four zero
 bytes. Opcode 3 carries consecutive big-endian u16 fractions for X and Y. Windows
 checks the active output and explicit touch consent before applying a left click.
 No input is handled by the elevated display helper.
+
+## Local Wi-Fi
+
+Android listens on its private Wi-Fi IPv4 address at TCP 7802 only after an
+explicit Wi-Fi action. The pairing token is zenden1, IPv4 address, 32-byte
+certificate SHA-256 and 16-byte session key separated by slashes. The final
+two fields use hex. The Android Keystore holds the private key. Windows uses
+Schannel through native-tls with a TLS 1.2 minimum and checks the exact leaf
+fingerprint before sending application data. Both sides then use the existing
+HMAC pairing and AVC framing at ZDA3 (Windows sending) or ZDA5 (Android sending).
+The offer expires after two minutes or one authenticated session. Credentials
+stay in session memory and can be copied explicitly through the Android UI.

@@ -193,3 +193,11 @@ was removed. Automated tests verified live 720p → 540p → 720p over one socke
 input validation and helper lifecycle. Windows release and Android debug builds
 passed. Simultaneous playback, touch and group expansion with the new APK on
 physical phones remain to be verified.
+
+TASK-025 adds Wi-Fi playback and phone sharing through a TLS connection
+pinned to the Android certificate supplied in the pairing code. Windows fmt,
+strict Clippy, 28 tests and the release build passed. One interactive test was
+ignored. The Android debug APK built and its signing certificate verified.
+The Windows TLS probe rejected an incorrect fingerprint and exchanged data
+with the pinned certificate. Android emulator displayed the three new menu
+actions and generated a Wi-Fi pairing offer. Physical LAN testing is pending.

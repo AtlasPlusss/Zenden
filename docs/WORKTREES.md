@@ -210,3 +210,8 @@ detached worktree was observed and left untouched.
 - Master Agent, primary worktree, feature/task-024-live-controls synchronized
   to develop 5714248 after PR #19. Windows and Android USB, display lifecycle,
   documentation and validation. No secondary worktree.
+
+## Local Wi-Fi and menus — TASK-025
+
+- Master Agent, primary worktree, feature/task-025-local-wifi from develop
+  6b0a255 after PR #20. Rust transport and UI, Kotlin receiver and UI, and docs.

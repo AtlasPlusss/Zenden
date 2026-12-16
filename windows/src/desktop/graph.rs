@@ -64,7 +64,7 @@ pub(super) struct Adapter {
 pub(super) struct Paused {
     target: android_usb::Target,
     codec: Worker,
-    forward: android_adb::Forward,
+    forward: crate::lan::Link,
     height: usize,
     cursor: bool,
     output: [u16; 32],
@@ -111,7 +111,7 @@ pub(super) struct Stream {
     pub capture: Capture,
     pub display: Option<std::rc::Rc<Adapter>>,
     pub output: Option<[u16; 32]>,
-    pub _forward: android_adb::Forward,
+    pub _forward: crate::lan::Link,
     pub sample: Option<(Instant, u64)>,
     pub metrics: String,
     pub live: bool,
@@ -188,7 +188,7 @@ impl Stream {
         if elapsed >= 1.0 {
             self.sample = Some((now, total));
             self.metrics = format!(
-                "{:.0} FPS USB · {replaced} descartados",
+                "{:.0} FPS · {replaced} descartados",
                 (total - previous) as f64 / elapsed
             );
         }
@@ -201,12 +201,57 @@ pub(super) struct Graph {
     pub devices: Vec<Device>,
     pub selected: Option<u32>,
     pub page: usize,
+    wifi: Vec<crate::lan::Pairing>,
     pub streams: std::collections::BTreeMap<u32, Stream>,
     discovery: Option<mpsc::Receiver<std::io::Result<Vec<Device>>>>,
     next_scan: Option<Instant>,
     error: Option<String>,
 }
 impl Graph {
+    pub fn pairing(&self, serial: &str) -> Option<crate::lan::Pairing> {
+        let address = serial
+            .strip_prefix("wifi:")?
+            .parse::<std::net::Ipv4Addr>()
+            .ok()?;
+        self.wifi.iter().copied().find(|p| p.address == address)
+    }
+    pub fn add_wifi(&mut self, pairing: crate::lan::Pairing) -> Result<()> {
+        let serial = format!("wifi:{}", pairing.address);
+        if let Some(d) = self.devices.iter().find(|d| d.serial == serial)
+            && self.streams.contains_key(&d.slot)
+        {
+            return Err(Error::new(
+                E_FAIL,
+                "Detén la sesión antes de cambiar el código.",
+            ));
+        }
+        self.wifi.retain(|p| p.address != pairing.address);
+        if self.wifi.len() >= 32 {
+            return Err(Error::new(E_FAIL, "Máximo de 32 enlaces Wi-Fi por sesión."));
+        }
+        self.wifi.push(pairing);
+        let d = Device {
+            serial: serial.clone(),
+            model: format!("Android · {}", pairing.address),
+            slot: 0,
+            authorized: true,
+            ready: true,
+        };
+        let mut incoming = self.devices.clone();
+        incoming.retain(|d| d.serial != serial);
+        incoming.push(d);
+        self.devices = reconcile(&self.devices, incoming);
+        let index = self
+            .devices
+            .iter()
+            .position(|d| d.serial == serial)
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        self.selected = Some(self.devices[index].slot);
+        self.page = index / PAGE;
+        self.error = None;
+        Ok(())
+    }
+
     pub fn pause_extensions(&mut self) -> Result<std::collections::VecDeque<Paused>> {
         let mut pending = Vec::new();
         for s in self.streams.values().filter(|s| s.output.is_some()) {
@@ -268,11 +313,11 @@ impl Graph {
                 return format!("Escritorio extendido · Pantalla {number}");
             }
             return if !stream.live {
-                "Conectando por USB…"
+                "Conectando…"
             } else if stream.display.is_some() {
                 "Escritorio extendido"
             } else {
-                "Transmitiendo por USB"
+                "Transmitiendo"
             }
             .into();
         }
@@ -280,7 +325,9 @@ impl Graph {
             return error.clone();
         }
         if let Some(d) = self.selected_device() {
-            return if !d.authorized {
+            return if d.serial.starts_with("wifi:") {
+                "Código Wi-Fi añadido. Elige qué pantalla compartir."
+            } else if !d.authorized {
                 "Acepta el permiso de depuración USB."
             } else if !d.ready {
                 "Abre Zenden en Android."
@@ -290,7 +337,7 @@ impl Graph {
             .into();
         }
         if self.devices.is_empty() {
-            "Conecta un dispositivo por USB y abre Zenden.".into()
+            "Conecta por USB o añade un dispositivo por Wi-Fi.".into()
         } else {
             "Selecciona un dispositivo en el mapa.".into()
         }
@@ -343,8 +390,19 @@ impl Graph {
                 };
                 if let Some(result) = result {
                     self.discovery = None;
+                    let result = if self.wifi.is_empty() {
+                        result
+                    } else {
+                        Ok(result.unwrap_or_default())
+                    };
                     match result {
-                        Ok(rows) => {
+                        Ok(mut rows) => {
+                            rows.extend(
+                                self.devices
+                                    .iter()
+                                    .filter(|d| d.serial.starts_with("wifi:"))
+                                    .cloned(),
+                            );
                             let updated = reconcile(&self.devices, rows);
                             changed |= self.error.take().is_some() || updated != self.devices;
                             self.devices = updated;
