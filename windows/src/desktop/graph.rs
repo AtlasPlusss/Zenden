@@ -2,6 +2,7 @@ use super::*;
 use crate::virtual_display::DisplayProcess;
 
 pub(super) const PAGE: usize = 5;
+pub(super) const DISCOVERY_INTERVAL: Duration = Duration::from_secs(10);
 pub(super) const NODE: usize = 200;
 pub(super) const PREV: usize = NODE + PAGE;
 pub(super) const NEXT: usize = PREV + 1;
@@ -201,6 +202,7 @@ pub(super) struct Graph {
     pub devices: Vec<Device>,
     pub selected: Option<u32>,
     pub page: usize,
+    pub wifi_mode: bool,
     wifi: Vec<crate::lan::Pairing>,
     pub streams: std::collections::BTreeMap<u32, Stream>,
     discovery: Option<mpsc::Receiver<std::io::Result<Vec<Device>>>>,
@@ -208,6 +210,62 @@ pub(super) struct Graph {
     error: Option<String>,
 }
 impl Graph {
+    pub fn toggle_transport(&mut self) {
+        self.wifi_mode = !self.wifi_mode;
+        self.selected = None;
+        self.page = 0;
+        self.error = None;
+        self.next_scan = None;
+    }
+
+    pub fn update_wifi(&mut self, discovered: Vec<crate::lan::WifiDevice>) -> bool {
+        let mut rows = self
+            .devices
+            .iter()
+            .filter(|d| !d.serial.starts_with("wifi:") || d.authorized)
+            .cloned()
+            .collect::<Vec<_>>();
+        for device in discovered {
+            let serial = format!("wifi:{}", device.address);
+            if rows.iter().any(|d| d.serial == serial) {
+                continue;
+            }
+            let model = if device.label.trim().is_empty() {
+                format!("Android · {}", device.address)
+            } else {
+                format!("{} · {}", device.label, device.address)
+            };
+            rows.push(Device {
+                serial,
+                model,
+                slot: 0,
+                authorized: false,
+                ready: false,
+            });
+        }
+        let updated = reconcile(&self.devices, rows);
+        let changed = updated != self.devices;
+        self.devices = updated;
+        self.align_selection();
+        changed
+    }
+
+    fn filtered(&self) -> impl Iterator<Item = &Device> {
+        self.devices
+            .iter()
+            .filter(|d| d.serial.starts_with("wifi:") == self.wifi_mode)
+    }
+
+    fn align_selection(&mut self) {
+        let index = self.filtered().position(|d| Some(d.slot) == self.selected);
+        if let Some(index) = index {
+            self.page = index / PAGE;
+        } else {
+            self.selected = None;
+            self.page = self.page.min(self.pages() - 1);
+        }
+    }
+
     pub fn pairing(&self, serial: &str) -> Option<crate::lan::Pairing> {
         let address = serial
             .strip_prefix("wifi:")?
@@ -232,7 +290,12 @@ impl Graph {
         self.wifi.push(pairing);
         let d = Device {
             serial: serial.clone(),
-            model: format!("Android · {}", pairing.address),
+            model: self
+                .devices
+                .iter()
+                .find(|d| d.serial == serial)
+                .map(|d| d.model.clone())
+                .unwrap_or_else(|| format!("Android · {}", pairing.address)),
             slot: 0,
             authorized: true,
             ready: true,
@@ -247,7 +310,7 @@ impl Graph {
             .position(|d| d.serial == serial)
             .ok_or_else(|| Error::from_hresult(E_FAIL))?;
         self.selected = Some(self.devices[index].slot);
-        self.page = index / PAGE;
+        self.align_selection();
         self.error = None;
         Ok(())
     }
@@ -288,12 +351,11 @@ impl Graph {
     pub fn current(&self) -> Option<&Stream> {
         self.streams.get(&self.selected?)
     }
-    pub fn visible(&self) -> &[Device] {
-        let start = (self.page * PAGE).min(self.devices.len());
-        &self.devices[start..(start + PAGE).min(self.devices.len())]
+    pub fn visible(&self) -> Vec<&Device> {
+        self.filtered().skip(self.page * PAGE).take(PAGE).collect()
     }
     pub fn pages(&self) -> usize {
-        self.devices.len().div_ceil(PAGE).max(1)
+        self.filtered().count().div_ceil(PAGE).max(1)
     }
     pub fn status(&self) -> String {
         if self.selected_device().is_some_and(|d| d.ready)
@@ -321,12 +383,18 @@ impl Graph {
             }
             .into();
         }
-        if let Some(error) = &self.error {
+        if !self.wifi_mode
+            && let Some(error) = &self.error
+        {
             return error.clone();
         }
         if let Some(d) = self.selected_device() {
             return if d.serial.starts_with("wifi:") {
-                "Código Wi-Fi añadido. Elige qué pantalla compartir."
+                if d.ready {
+                    "Vinculado por Wi-Fi. Elige qué pantalla compartir."
+                } else {
+                    "Envía la solicitud para vincular este dispositivo."
+                }
             } else if !d.authorized {
                 "Acepta el permiso de depuración USB."
             } else if !d.ready {
@@ -336,8 +404,12 @@ impl Graph {
             }
             .into();
         }
-        if self.devices.is_empty() {
-            "Conecta por USB o añade un dispositivo por Wi-Fi.".into()
+        if self.filtered().next().is_none() {
+            if self.wifi_mode {
+                "Abre Wi-Fi local en Zenden para Android.".into()
+            } else {
+                "Conecta tu Android por USB.".into()
+            }
         } else {
             "Selecciona un dispositivo en el mapa.".into()
         }
@@ -409,16 +481,7 @@ impl Graph {
                             self.streams.retain(|slot, _| {
                                 self.devices.iter().any(|d| d.slot == *slot && d.authorized)
                             });
-                            if let Some(index) = self
-                                .devices
-                                .iter()
-                                .position(|d| Some(d.slot) == self.selected)
-                            {
-                                self.page = index / PAGE;
-                            } else {
-                                self.selected = None;
-                                self.page = self.page.min(self.pages() - 1);
-                            }
+                            self.align_selection();
                         }
                         Err(error) => {
                             let msg = error.to_string();
@@ -428,8 +491,11 @@ impl Graph {
                     }
                 }
             }
-            if self.discovery.is_none() && self.next_scan.is_none_or(|t| Instant::now() >= t) {
-                self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+            if !self.wifi_mode
+                && self.discovery.is_none()
+                && self.next_scan.is_none_or(|t| Instant::now() >= t)
+            {
+                self.next_scan = Some(Instant::now() + DISCOVERY_INTERVAL);
                 let (tx, rx) = mpsc::channel();
                 match std::thread::Builder::new()
                     .name("zenden-usb-discovery".into())
@@ -495,6 +561,42 @@ mod tests {
         unsafe { DestroyWindow(window.hwnd)? };
         Ok(())
     }
+    #[test]
+    fn transport_filters_nodes_and_preserves_wifi_selection_on_refresh() {
+        let mut graph = Graph {
+            devices: reconcile(&[], vec![device(1)]),
+            ..Default::default()
+        };
+        let result = || {
+            vec![crate::lan::WifiDevice {
+                address: "192.168.1.5".parse().unwrap(),
+                label: "Tablet".into(),
+            }]
+        };
+        assert!(graph.update_wifi(result()));
+        assert_eq!(graph.visible()[0].serial, "1");
+        graph.toggle_transport();
+        assert_eq!(graph.visible()[0].model, "Tablet · 192.168.1.5");
+        assert!(!graph.visible()[0].ready);
+        graph.select(NODE);
+        let slot = graph.selected.unwrap();
+        assert!(!graph.update_wifi(result()));
+        assert_eq!(graph.selected, Some(slot));
+        graph
+            .add_wifi(crate::lan::Pairing {
+                address: "192.168.1.5".parse().unwrap(),
+                pin: [1; 32],
+                key: [2; 16],
+            })
+            .unwrap();
+        assert!(!graph.update_wifi(Vec::new()));
+        assert!(graph.visible()[0].ready);
+        graph.toggle_transport();
+        assert_eq!(graph.visible()[0].serial, "1");
+        assert_eq!(graph.selected, None);
+        assert_eq!(DISCOVERY_INTERVAL, Duration::from_secs(10));
+    }
+
     #[test]
     fn navigate_all_devices_and_clear_stale_selection() {
         let mut graph = Graph {

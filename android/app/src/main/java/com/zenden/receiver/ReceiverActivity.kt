@@ -456,7 +456,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private fun waitForWifi(wifi: WifiPairing) {
         pairing.visibility = View.GONE
-        status.text = "En el PC, abre Añadir Wi-Fi y selecciona este dispositivo."
+        status.text = "En el PC, cambia el botón de arriba a Wi-Fi y selecciona este dispositivo."
         wifi.confirm = { code, answer ->
             runOnUiThread {
                 if (!foreground || isFinishing || isDestroyed) {

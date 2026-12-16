@@ -205,6 +205,12 @@ emulator receiver is a parallel interoperability diagnostic.
 - Replace manual entry with LAN discovery and explicit Android approval tied to
   the Windows TLS session. Keep video encrypted and authenticated.
 
+## TASK-027 — Switch USB and Wi-Fi in the device map
+
+- P1, IN_REVIEW. Master Agent, feature/task-027-transport-map based on TASK-026.
+- Show a labeled connection toggle above the map and refresh the selected
+  transport every ten seconds. Pair discovered Android phones from their nodes.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

@@ -12,8 +12,9 @@ repository root on Windows, build it with:
 
 Connect the PC and Android to the same network. On Android, choose **Compartir PC**
 or **Compartir teléfono**, then **Wi-Fi local**. Android asks for capture consent
-when sending its own screen. In Windows, open **Añadir Wi-Fi**, select the Android
-device and choose **Enviar solicitud**. Compare the numbers shown on both screens
+when sending its own screen. In Windows, use the USB/Wi-Fi button above the map to
+select **Wi-Fi**. Nodes update automatically every ten seconds. Select the Android
+node and choose **Enviar solicitud**. Compare the numbers shown on both screens
 and choose **Vincular** in Android. Then choose **Confirmar coincidencia** in
 Windows and pick the screen action in the PC map.
 The pairing window expires after two minutes and the approval is for one session.
