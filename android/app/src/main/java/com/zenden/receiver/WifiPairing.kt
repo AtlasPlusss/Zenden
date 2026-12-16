@@ -5,6 +5,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.SocketTimeoutException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -23,7 +29,7 @@ import javax.security.auth.x500.X500Principal
 internal class WifiPairing private constructor(
     private val address: Inet4Address,
     val key: ByteArray,
-    val code: String,
+    private val pin: ByteArray,
     private val tls: SSLContext,
 ) {
     private val deadline = android.os.SystemClock.elapsedRealtime() + 120_000
@@ -38,6 +44,94 @@ internal class WifiPairing private constructor(
             close()
             throw error
         }
+    }
+
+    @Volatile var confirm: ((String, (Boolean) -> Unit) -> Unit)? = null
+    @Volatile private var discovery: DatagramSocket? = null
+    private var approved = false
+
+    fun startDiscovery() {
+        val socket = DatagramSocket(null)
+        try {
+            socket.soTimeout = 250
+            socket.bind(InetSocketAddress(7803))
+        } catch (error: IOException) {
+            socket.close()
+            throw error
+        }
+        discovery = socket
+        Thread({
+            socket.use {
+                val buffer = ByteArray(64)
+                val model = android.os.Build.MODEL.take(28).encodeToByteArray()
+                val response = ByteArray(12 + model.size)
+                "ZDO1".encodeToByteArray().copyInto(response)
+                model.copyInto(response, 12)
+                while (!socket.isClosed && !expired()) {
+                    val probe = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(probe)
+                        val peer = probe.address as? Inet4Address ?: continue
+                        if ((!peer.isSiteLocalAddress && !peer.isLinkLocalAddress) ||
+                            probe.length != 12 || !buffer.copyOf(4).contentEquals("ZDD1".encodeToByteArray())) continue
+                        buffer.copyInto(response, 4, 4, 12)
+                        socket.send(DatagramPacket(response, response.size, peer, probe.port))
+                    } catch (_: SocketTimeoutException) {
+                        continue
+                    } catch (_: IOException) {
+                        break
+                    }
+                }
+            }
+        }, "zenden-wifi-discovery").start()
+    }
+
+    fun closeDiscovery() {
+        discovery?.close()
+        discovery = null
+        confirm = null
+    }
+
+    // Inspect the request on the same TLS stream used to return the credential.
+    // Existing video handshakes remain distinct and require the approved key.
+    fun handleApproval(input: DataInputStream, output: OutputStream): Boolean {
+        input.mark(4)
+        val header = input.readInt()
+        if (header != 0x5a505731) {
+            input.reset()
+            if (!approved) throw IOException("Wi-Fi pairing has not been approved")
+            return false
+        }
+        val nonce = ByteArray(32)
+        input.readFully(nonce)
+        if (approved || expired()) {
+            output.write(0)
+            output.flush()
+            return true
+        }
+        val digest = MessageDigest.getInstance("SHA-256").apply {
+            update("Zenden Wi-Fi approval v1".encodeToByteArray())
+            update(pin)
+        }.digest(nonce)
+        val code = digest.take(8).chunked(2).joinToString(" ") { pair ->
+            pair.joinToString("") { "%02X".format(it.toInt() and 0xff) }
+        }
+        val answer = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
+        confirm?.invoke(code) { accepted -> answer.offer(accepted) } ?: answer.offer(false)
+        val accepted = try {
+            answer.poll(30, java.util.concurrent.TimeUnit.SECONDS) == true && !expired()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        output.write(if (accepted) 1 else 0)
+        if (accepted) output.write(key)
+        output.flush()
+        if (accepted) {
+            approved = true
+            discovery?.close()
+        }
+        return true
     }
 
     companion object {
@@ -79,9 +173,7 @@ internal class WifiPairing private constructor(
             val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(identity), null, null) }
             val pin = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
             val key = AndroidUsbProtocol.newKey()
-            fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-            val code = listOf("zenden1", address.hostAddress, hex(pin), hex(key)).joinToString("/")
-            return WifiPairing(address, key, code, tls)
+            return WifiPairing(address, key, pin, tls)
         }
     }
 }

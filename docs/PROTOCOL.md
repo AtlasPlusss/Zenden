@@ -144,11 +144,22 @@ No input is handled by the elevated display helper.
 ## Local Wi-Fi
 
 Android listens on its private Wi-Fi IPv4 address at TCP 7802 only after an
-explicit Wi-Fi action. The pairing token is zenden1, IPv4 address, 32-byte
-certificate SHA-256 and 16-byte session key separated by slashes. The final
-two fields use hex. The Android Keystore holds the private key. Windows uses
-Schannel through native-tls with a TLS 1.2 minimum and checks the exact leaf
-fingerprint before sending application data. Both sides then use the existing
-HMAC pairing and AVC framing at ZDA3 (Windows sending) or ZDA5 (Android sending).
-The offer expires after two minutes or one authenticated session. Credentials
-stay in session memory and can be copied explicitly through the Android UI.
+explicit Wi-Fi action. UDP port 7803 replies to a 12-byte broadcast with magic
+ZDD1 and an eight-byte nonce. The reply changes the magic to ZDO1 and echoes
+the nonce, followed by a bounded UTF-8 model label. Windows treats these replies
+as unverified candidates and uses only local IPv4 source addresses.
+
+For approval, Windows opens TLS 1.2 or newer using Schannel. It sends ZPW1
+and a 32-byte random nonce. Both endpoints display the first eight bytes of
+SHA-256 over ASCII Zenden Wi-Fi approval v1, the 32-byte SHA-256 fingerprint
+of the Android TLS leaf and the nonce. The user compares the text before
+approving on Android. Android replies on that same TLS connection with byte 0
+on rejection or byte 1 and the 16-byte session key on approval. The prompt
+expires after 30 seconds. No frame data is exchanged on the approval socket.
+
+Windows requires explicit confirmation that both displayed codes matched
+before accepting the credential. It pins the approved leaf on the later video connection and both sides
+verify the session key via the existing HMAC exchange using ZDA2 or ZDA3
+(Windows sending) or ZDA5 (Android sending). The offer expires after two
+minutes or one authenticated video session. The Android Keystore holds its
+private key. Session credentials stay in memory.

@@ -201,3 +201,9 @@ ignored. The Android debug APK built and its signing certificate verified.
 The Windows TLS probe rejected an incorrect fingerprint and exchanged data
 with the pinned certificate. Android emulator displayed the three new menu
 actions and generated a Wi-Fi pairing offer. Physical LAN testing is pending.
+
+TASK-026 adds LAN discovery and explicit Android approval. The isolated TLS
+fixture checked both endpoints show the same confirmation text, that rejection
+never returns a key, and that approval returns the expected key. The active
+Windows desktop and its displays were left untouched. Two physical devices
+on the same LAN remain necessary to validate discovery and streaming together.

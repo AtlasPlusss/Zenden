@@ -12,10 +12,11 @@ repository root on Windows, build it with:
 
 Connect the PC and Android to the same network. On Android, choose **Compartir PC**
 or **Compartir teléfono**, then **Wi-Fi local**. Android asks for capture consent
-when sending its own screen. Copy the pairing code and paste it in **Añadir Wi-Fi**
-in Windows. Select **Vincular dispositivo**, then choose a Windows source,
-**Extender escritorio**, or **Ver pantalla del móvil**, according to the direction.
-Use a private way to transfer the code. It expires after two minutes or one session.
+when sending its own screen. In Windows, open **Añadir Wi-Fi**, select the Android
+device and choose **Enviar solicitud**. Compare the numbers shown on both screens
+and choose **Vincular** in Android. Then choose **Confirmar coincidencia** in
+Windows and pick the screen action in the PC map.
+The pairing window expires after two minutes and the approval is for one session.
 
 Wi-Fi uses a local IPv4 connection. Network isolation on guest Wi-Fi can prevent
 connection. The initial Wi-Fi profile is 720p at up to 30 fps from Windows.

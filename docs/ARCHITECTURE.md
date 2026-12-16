@@ -101,7 +101,7 @@ Set numerical latency/FPS/quality goals only after baseline measurement on named
 LAN use requires an accepted trust/authentication design; a phone is not required.
 
 Local Wi-Fi uses Android Keystore for the TLS server identity and Windows
-Schannel for the client. The trusted pairing code provides the exact peer
-fingerprint and an ephemeral secret for the existing authenticated handshake.
+Schannel for the client. Explicit approval on Android binds the peer fingerprint to a short-lived
+session key. Users compare the session confirmation text on both screens.
 The transport reuses the device graph and video workers. Its initial profile
 supports Windows sharing, extension and Android sharing with platform consent.

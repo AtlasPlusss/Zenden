@@ -215,3 +215,8 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, feature/task-025-local-wifi from develop
   6b0a255 after PR #20. Rust transport and UI, Kotlin receiver and UI, and docs.
+
+## Wi-Fi approval — TASK-026
+
+- Master Agent, primary worktree, feature/task-026-wifi-approval from develop
+  f32d0bf after PR #21. Windows discovery and UI, Android opt-in and docs.
