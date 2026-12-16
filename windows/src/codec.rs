@@ -259,6 +259,20 @@ impl Transform {
         if settings.low_latency {
             encoder.set_low_latency(false)?;
         }
+        if settings.fps >= 60 {
+            let value = VARIANT {
+                Anonymous: VARIANT_0 {
+                    Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                        vt: VT_UI4,
+                        Anonymous: VARIANT_0_0_0 { ulVal: 0 },
+                        ..Default::default()
+                    }),
+                },
+            };
+            // The fast profile favors lighter motion estimation at the higher USB bitrate.
+            let api = encoder.inner.cast::<ICodecAPI>()?;
+            unsafe { api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &value)? };
+        }
         // The built-in encoder uses stream zero and requires an output type first.
         unsafe {
             h264.SetUINT32(&MF_MT_AVG_BITRATE, settings.bitrate)?;

@@ -160,6 +160,16 @@ emulator receiver is a parallel interoperability diagnostic.
 - Match the desktop's violet palette on Android and clearly mark the selected
   source in Windows. Require a selection before enabling transmission.
 
+## TASK-021 — Add a negotiated 720p60 USB profile
+
+- Priority: P1. Owner: Master Agent. Status: IN_REVIEW. Branch
+  `feature/task-021-usb-60fps` based on `develop` at `8b63edd`.
+- Keep 30 fps as the default and make 60 fps available for PC-to-Android
+  playback. Negotiate 60 fps with a matching AVC decoder and fall back to an
+  earlier profile when needed.
+- Exercise animated USB playback and distinguish Windows output cadence from
+  phone presentation. Physical-device performance remains an acceptance check.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

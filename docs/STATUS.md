@@ -156,3 +156,10 @@ rotations and the phone share updates 720 × 1280 → 1280 × 720 → 720 × 128
 on the same ADB forward. The Windows source list was checked with no choice
 and with an explicitly selected capture window. The host SetupAPI log still
 reports 0x800B0109 and no trusted Zenden IddCx package is installed.
+
+TASK-021 adds optional 540p and 720p profiles targeting 60 fps and keeps 720p30
+as the default. With an animated Windows window and a local TCP receiver,
+two-second samples were 58.3–60.1 fps at 540p and 34.5–60.1 fps at 720p.
+Both profiles played in the Android emulator during development. The emulator
+submitted 7–17 frames per second to its surface. Hardware playback and
+sustained FPS over a physical USB connection remain to be measured.

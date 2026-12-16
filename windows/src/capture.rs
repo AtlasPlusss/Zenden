@@ -77,9 +77,12 @@ pub(crate) enum CaptureUpdate {
     },
 }
 
+pub(crate) type FrameSink = Box<dyn Fn((Image, Instant)) -> Result<()> + Send>;
+
 struct CaptureState {
     samples: Samples,
     preview: Readback,
+    direct_preview: Option<FrameSink>,
     clear_preview: bool,
 }
 
@@ -125,6 +128,7 @@ impl Capture {
         let state = Arc::new(Mutex::new(CaptureState {
             samples: Samples::new(size),
             preview,
+            direct_preview: None,
             clear_preview: false,
         }));
         let mut capture = Self {
@@ -169,6 +173,14 @@ impl Capture {
         Ok(capture)
     }
 
+    pub(crate) fn set_frame_sink(&self, sink: FrameSink) -> Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| Error::from_hresult(E_FAIL))?
+            .direct_preview = Some(sink);
+        Ok(())
+    }
+
     pub(crate) fn update(&self) -> Result<CaptureUpdate> {
         // This COM device is owned by the same UI thread that created it.
         unsafe { self.device.GetDeviceRemovedReason()? };
@@ -183,11 +195,20 @@ impl Capture {
         if let Some(error) = state.samples.failure.take() {
             return Err(error);
         }
+        let mut preview = state.preview.poll()?;
+        if let Some(sink) = &state.direct_preview
+            && let Some(frame) = preview.take()
+        {
+            // Deliver under the capture lock so a newer callback cannot overtake this frame.
+            sink(frame)?;
+        }
+        let clear_preview =
+            std::mem::take(&mut state.clear_preview) && state.direct_preview.is_none();
         Ok(CaptureUpdate::Active {
             sample: state.samples.latest.take(),
             replacements: state.samples.replacements,
-            preview: state.preview.poll()?,
-            clear_preview: std::mem::take(&mut state.clear_preview),
+            preview,
+            clear_preview,
         })
     }
 }
@@ -228,6 +249,13 @@ fn receive_frame(
         validate_size(size)?;
         if size != state.samples.size {
             return Ok(Some(size));
+        }
+        // At high cadence, reclaim a finished staging copy as soon as WGC
+        // delivers the next frame instead of waiting for the UI timer.
+        if let Some(sink) = &state.direct_preview
+            && let Some(preview) = state.preview.poll()?
+        {
+            sink(preview)?;
         }
         state.preview.offer(&frame)?;
         state

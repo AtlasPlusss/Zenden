@@ -15,11 +15,15 @@ internal object AndroidUsbProtocol {
     const val HD_CAPABILITY: Byte = 2
     const val HD_WIDTH = 1280
     const val HD_HEIGHT = 720
+    const val LIGHT_WIDTH = 960
+    const val LIGHT_HEIGHT = 540
     const val HD_FRAME_MICROS = 1_000_000L / 15
     const val HD_MAX_UNIT = 512 * 1024
     private const val HELLO_SMOOTH = 0x5a444133 // ZDA3
     private const val HELLO_PHONE = 0x5a444134 // ZDA4
     private const val HELLO_PHONE_RESIZE = 0x5a444135 // ZDA5
+    private const val HELLO_FAST = 0x5a444136 // ZDA6
+    private const val HELLO_FAST_LIGHT = 0x5a444137 // ZDA7
     private const val VIDEO = 0x5a445031 // ZDP1
     private const val FORMAT = 0x5a445231 // ZDR1
     private val random = SecureRandom()
@@ -27,8 +31,9 @@ internal object AndroidUsbProtocol {
     fun newKey(): ByteArray = ByteArray(16).also(random::nextBytes)
 
     enum class Mode(val suffix: String) {
-        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), PHONE("-phone"), PHONE_RESIZE("-phone-resize");
+        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), FAST("-fast"), FAST_LIGHT("-fast-light"), PHONE("-phone"), PHONE_RESIZE("-phone-resize");
 
+        val isFast: Boolean get() = this == FAST || this == FAST_LIGHT
         val isPhone: Boolean get() = this == PHONE || this == PHONE_RESIZE
     }
 
@@ -37,6 +42,8 @@ internal object AndroidUsbProtocol {
             HELLO -> Mode.LEGACY
             HELLO_HD -> Mode.HD
             HELLO_SMOOTH -> Mode.SMOOTH
+            HELLO_FAST -> Mode.FAST
+            HELLO_FAST_LIGHT -> Mode.FAST_LIGHT
             HELLO_PHONE -> Mode.PHONE
             HELLO_PHONE_RESIZE -> Mode.PHONE_RESIZE
             else -> throw IOException("Invalid USB handshake")

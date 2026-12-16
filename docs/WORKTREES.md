@@ -183,5 +183,12 @@ tracked files. The only secondary worktree was created for QA and safely removed
 - Scope covers Android configuration changes and visual design, Windows source
   selection and rendering, and the negotiated phone geometry record.
 
+## 720p60 USB profile — TASK-021
+
+- Master Agent used the primary worktree on `feature/task-021-usb-60fps`
+  from `develop` at `8b63edd` after PR #16.
+- Scope covers forward cadence, receiver capability negotiation, video settings,
+  and USB measurements. It does not change the virtual-display driver.
+
 No specialized agents or task-owned secondary worktrees are active. An Orca-managed
 detached worktree was observed and left untouched.

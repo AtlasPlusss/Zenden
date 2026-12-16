@@ -66,7 +66,14 @@ impl Readback {
 
     pub(crate) fn offer(&mut self, frame: &Direct3D11CaptureFrame) -> Result<()> {
         let now = Instant::now();
-        if self.pending.is_some() || now < self.next_copy {
+        let interval = self.profile.interval;
+        let jitter = if interval < Duration::from_millis(20) {
+            // Allow small present-time jitter on a nominal 60 Hz source.
+            Duration::from_millis(1)
+        } else {
+            Duration::ZERO
+        };
+        if self.pending.is_some() || now + jitter < self.next_copy {
             return Ok(());
         }
         let access = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?;
@@ -75,8 +82,7 @@ impl Readback {
         self.submit(&texture, now)?;
         // Preserve the sampling cadence through small compositor timing variations.
         // After a long pause, resume at the current frame without catching up.
-        let interval = self.profile.interval;
-        self.next_copy = if now.duration_since(self.next_copy) >= interval {
+        self.next_copy = if now.saturating_duration_since(self.next_copy) >= interval {
             now + interval
         } else {
             self.next_copy + interval
