@@ -18,7 +18,9 @@ use windows::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, E_FAIL, E_INVALIDARG, ERROR_SUCCESS_REBOOT_REQUIRED, HANDLE, HWND,
     WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess,
@@ -107,11 +109,47 @@ fn driver_error(code: HRESULT) -> Error {
     )
 }
 
-pub(crate) fn verify_embedded_package() -> Result<()> {
-    if let Some(files) = DriverFiles::extract()? {
-        files.verify()?;
+// Installed x64 MttVDD 26.12.3.103. A new release needs a separate review.
+const VDD_SHA256: [u8; 32] = [
+    0xb0, 0xe3, 0x9e, 0x6e, 0xa0, 0x11, 0x71, 0xf1, 0xdc, 0xa7, 0xb0, 0x47, 0xd0, 0x91, 0x00, 0x40,
+    0x0f, 0x40, 0x88, 0x3c, 0xe6, 0xa4, 0xfe, 0x1b, 0x37, 0xeb, 0x80, 0xac, 0x09, 0x5d, 0x78, 0x28,
+];
+
+fn verify_vdd() -> Result<()> {
+    let mut path = [0; 512];
+    // Windows writes at most the supplied slice length.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    if len == 0 || len >= path.len() {
+        return Err(Error::new(
+            E_FAIL,
+            "No se encontró el directorio de Windows.",
+        ));
+    }
+    let dll =
+        PathBuf::from(String::from_utf16_lossy(&path[..len])).join(r"drivers\UMDF\MttVDD.dll");
+    let bytes = fs::read(dll).map_err(|_| {
+        Error::new(
+            E_FAIL,
+            "Instala Virtual Display Driver x64 26.12.3 en Windows para extender.",
+        )
+    })?;
+    let mut hash = [0; 32];
+    // CNG hashes the in-memory file using a borrowed SHA-256 pseudo-handle.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &bytes, &mut hash).ok()? };
+    if hash != VDD_SHA256 {
+        return Err(Error::new(
+            E_FAIL,
+            "El controlador no coincide con Virtual Display Driver x64 26.12.3.",
+        ));
     }
     Ok(())
+}
+
+pub(crate) fn verify_driver() -> Result<()> {
+    if let Some(files) = DriverFiles::extract()? {
+        return files.verify();
+    }
+    verify_vdd()
 }
 
 fn stage_embedded_package() -> Result<()> {
@@ -302,7 +340,12 @@ impl VirtualDisplay {
         let create = SW_DEVICE_CREATE_INFO {
             cbSize: size_of::<SW_DEVICE_CREATE_INFO>() as u32,
             pszInstanceId: instance,
-            pszzHardwareIds: w!("Root\\IddSampleDriver\0"),
+            pszzHardwareIds: if package::DRIVER.is_empty() {
+                verify_vdd()?;
+                w!("MttVDD\0Root\\MttVDD\0")
+            } else {
+                w!("Root\\IddSampleDriver\0")
+            },
             pszDeviceDescription: description,
             CapabilityFlags: (SWDeviceCapabilitiesDriverRequired.0
                 | SWDeviceCapabilitiesRemovable.0) as u32,

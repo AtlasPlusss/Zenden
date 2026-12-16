@@ -75,7 +75,7 @@ internal class ReceiverSession(
                     UsbPairing.open(it, capability = (1 or hd or light).toByte())
                 }
                 if (pairing != null) server.soTimeout = 200
-                report(if (live) "En espera de Windows por USB" else "En espera en el puerto $port")
+                report(if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
                 while (!stopped) {
                     if (pairing != null) pairing.offer()
                     val accepted = try { server.accept() } catch (_: SocketTimeoutException) { continue }

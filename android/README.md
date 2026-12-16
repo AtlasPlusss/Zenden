@@ -25,11 +25,12 @@ repository root on Windows, build it with:
    **Detener** on Windows. In extended mode, Windows removes the session's
    virtual device.
 
-Extended mode requires a test Windows target that accepts the IddCx driver's
-test signature. A handoff EXE built with `ZENDEN_TEST_DRIVER` stages the embedded
-package when you click **Extender escritorio**. The environment variable points to
-the signed driver folder with the sample's license. See the [IddCx lab](../docs/IDDCX-LAB.md#prepare-a-signed-test-package)
-for the driver setup on the test target.
+Default Windows builds require the separately installed [Virtual Display Driver
+x64 26.12.3](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3)
+by VirtualDrivers (MIT). Zenden checks the installed MttVDD DLL hash. Do not
+enable permanent publisher trust or test signing. Only Windows needs the driver.
+The Android receiver displays the negotiated video dimensions in the double-tap
+menu. Explicit embedded IddCx builds remain available for the [lab](../docs/IDDCX-LAB.md).
 
 Each workspace currently handles one device. To run a second device, open
 another instance and set the display number to 2 in **Ajustes**. With multiple
