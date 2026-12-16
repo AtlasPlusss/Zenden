@@ -53,7 +53,7 @@ struct UsbTheme {
     pages: usize,
     active: usize,
     settings: bool,
-    wifi_settings: bool,
+    wifi_mode: bool,
     choosing: bool,
 
     background: HBRUSH,
@@ -86,7 +86,7 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             pages: 1,
             active: 0,
             settings: false,
-            wifi_settings: false,
+            wifi_mode: false,
             choosing: false,
 
             background: CreateSolidBrush(BACKGROUND),
@@ -118,8 +118,8 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
                 setup.stats,
                 setup.cursor_button,
                 setup.resolution,
-                setup.pairing[1],
-                setup.pairing[2],
+                setup.pairing[0],
+                setup.transport,
                 setup.touch,
             ])
         {
@@ -244,8 +244,9 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
                     Some(s) if !s.live => "Conectando…",
                     Some(s) if s.display.is_some() => "Extendiendo",
                     Some(_) => "Compartiendo",
+                    None if d.serial.starts_with("wifi:") && d.authorized => "Wi-Fi · Vinculado",
+                    None if d.serial.starts_with("wifi:") => "Wi-Fi · Disponible",
                     None if !d.authorized => "Autoriza USB",
-                    None if d.serial.starts_with("wifi:") => "Wi-Fi · Vinculado",
                     None if d.ready => "USB · Listo",
                     None => "Abre Zenden",
                 };
@@ -260,7 +261,7 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
         let changed = (
             theme.ready,
             theme.settings,
-            theme.wifi_settings,
+            theme.wifi_mode,
             theme.choosing,
             theme.page,
             theme.pages,
@@ -268,7 +269,7 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
         ) != (
             ready,
             settings,
-            setup.wifi_settings,
+            setup.graph.wifi_mode,
             choosing,
             graph.page,
             graph.pages(),
@@ -276,7 +277,7 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
         ) || theme.tiles != tiles;
         theme.ready = ready;
         theme.settings = settings;
-        theme.wifi_settings = setup.wifi_settings;
+        theme.wifi_mode = setup.graph.wifi_mode;
         theme.choosing = choosing;
         theme.page = graph.page;
         theme.pages = graph.pages();
@@ -592,11 +593,9 @@ impl UsbTheme {
         let disabled = item.itemState.0 & ODS_DISABLED.0 != 0;
         let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
         let id = item.CtlID as usize;
-        let nav = matches!(id, NAV_SCREENS | NAV_SETTINGS | WIFI);
+        let nav = matches!(id, NAV_SCREENS | NAV_SETTINGS);
         let selected = id
-            == if self.wifi_settings {
-                WIFI
-            } else if self.settings {
+            == if self.settings {
                 NAV_SETTINGS
             } else {
                 NAV_SCREENS
@@ -652,6 +651,16 @@ impl UsbTheme {
             let mut text = [0; 128];
             let len = GetWindowTextW(item.hwndItem, &mut text) as usize;
             let mut bounds = rect;
+            if id == WIFI {
+                connection_icon(
+                    dc,
+                    rect.left + 15,
+                    rect.top + (rect.bottom - rect.top - 18) / 2,
+                    self.wifi_mode,
+                    foreground,
+                );
+                bounds.left += 29;
+            }
             if nav {
                 bounds.left += 14;
                 bounds.right -= 8;
@@ -675,6 +684,38 @@ impl UsbTheme {
                 SelectObject(dc, object);
             }
         }
+    }
+}
+
+fn connection_icon(dc: HDC, x: i32, y: i32, wifi: bool, color: COLORREF) {
+    use windows::Win32::Foundation::POINT;
+    // The paint handler provides a live DC. Restore its pen before returning.
+    unsafe {
+        let pen = SelectObject(dc, GetStockObject(DC_PEN));
+        let old = SetDCPenColor(dc, color);
+        let line = |points: &[(i32, i32)]| {
+            let points: Vec<_> = points
+                .iter()
+                .map(|&(dx, dy)| POINT {
+                    x: x + dx,
+                    y: y + dy,
+                })
+                .collect();
+            let _ = Polyline(dc, &points);
+        };
+        if wifi {
+            line(&[(0, 5), (4, 2), (9, 1), (14, 2), (18, 5)]);
+            line(&[(3, 9), (6, 7), (9, 6), (12, 7), (15, 9)]);
+            line(&[(6, 12), (9, 10), (12, 12)]);
+            line(&[(8, 15), (11, 15)]);
+        } else {
+            line(&[(9, 16), (9, 1), (6, 4), (9, 1), (12, 4)]);
+            line(&[(9, 11), (4, 7), (4, 4)]);
+            line(&[(9, 13), (14, 9), (14, 6), (16, 6), (16, 8), (14, 8)]);
+            line(&[(7, 17), (11, 17)]);
+        }
+        SetDCPenColor(dc, old);
+        SelectObject(dc, pen);
     }
 }
 

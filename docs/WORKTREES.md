@@ -220,3 +220,8 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, feature/task-026-wifi-approval from develop
   f32d0bf after PR #21. Windows discovery and UI, Android opt-in and docs.
+
+## Transport selector — TASK-027
+
+- Master Agent, primary worktree, feature/task-027-transport-map stacked on
+  TASK-026 while PR #22 is open. Windows map, Android pairing instructions and docs.

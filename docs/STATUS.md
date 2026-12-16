@@ -207,3 +207,8 @@ fixture checked both endpoints show the same confirmation text, that rejection
 never returns a key, and that approval returns the expected key. The active
 Windows desktop and its displays were left untouched. Two physical devices
 on the same LAN remain necessary to validate discovery and streaming together.
+
+TASK-027 filters the Windows map by the selected transport and refreshes
+USB or Wi-Fi discovery every ten seconds when the map can accept updates.
+Wi-Fi requests run from the device node. Switching the filter leaves active
+streams alone. Physical Wi-Fi discovery and media remain to be verified.
