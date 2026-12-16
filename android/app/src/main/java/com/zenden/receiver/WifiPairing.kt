@@ -135,7 +135,8 @@ internal class WifiPairing private constructor(
     }
 
     companion object {
-        private const val ALIAS = "zenden-local-wifi"
+        // Keystore authorizations are immutable. Existing installations need a new alias.
+        private const val ALIAS = "zenden-local-wifi-tls-v2"
         @Synchronized
         fun prepare(context: Context): WifiPairing {
             val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -151,7 +152,9 @@ internal class WifiPairing private constructor(
                 KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                     initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                         .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                        // Conscrypt hashes the TLS transcript before calling NONEwithECDSA.
+                        // SHA-256 also allows Keystore to self-sign the identity certificate.
+                        .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                         .setCertificateSubject(X500Principal("CN=Zenden Wi-Fi"))
                         .build())
                     generateKeyPair()
