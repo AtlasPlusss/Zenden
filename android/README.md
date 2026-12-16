@@ -12,18 +12,14 @@ repository root on Windows, build it with:
 
 1. Install the debug APK on Android. Connect by USB, enable USB debugging,
    and accept the phone's prompt for this PC. Open Zenden on both devices.
-2. In the PC map, select **Android**, open **Compartir pantalla**, then choose
+2. In the PC map, select the device node, open **Compartir pantalla**, then choose
    **Compartir ventana** or **Compartir pantalla completa**. Select the source and
    click **Transmitir selección**. Zenden pairs automatically over ADB.
 3. For an independent display, choose **Extender escritorio** inside the same
-   sharing menu and approve the Windows administrator prompt. When Zenden can
-   identify its new monitor, it streams that monitor directly. If Windows
-   needs manual activation, use **Win + P → Extender**, then pick the added
-   monitor in the list for the current extension session.
+   sharing menu and approve the Windows administrator prompt. Zenden identifies and streams an unused virtual output automatically.
 4. On Android, double-tap the video to show **Rellenar pantalla**,
    **Volver al vídeo**, or **Salir de la transmisión**. You can also click
-   **Detener** on Windows. In extended mode, Windows removes the session's
-   virtual device.
+   **Detener** on Windows. The last extended stream releases the virtual adapter.
 
 Default Windows builds require the separately installed [Virtual Display Driver
 x64 26.12.3](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3)
@@ -32,9 +28,14 @@ enable permanent publisher trust or test signing. Only Windows needs the driver.
 The Android receiver displays the negotiated video dimensions in the double-tap
 menu. Explicit embedded IddCx builds remain available for the [lab](../docs/IDDCX-LAB.md).
 
-Each workspace currently handles one device. To run a second device, open
-another instance and set the display number to 2 in **Ajustes**. With multiple
-phones connected, enter the desired USB serial in **Ajustes** for each instance.
+Connect and authorize all devices before starting the first extension. Select
+each node in the same window and repeat step 3. Five nodes fit per page.
+The number next to the model identifies the node, not the Windows display number.
+Stop affects the selected stream. While any extension remains active its adapter
+retains all outputs, including idle ones. If a later arrival needs a new output
+and none is available, stop all extensions and start again with all devices connected.
+Multiple outputs require the default driver location to be unused. Zenden never
+overwrites a pre-existing C:\VirtualDisplayDriver directory.
 The current apps offer 720p at 15, 30 or 60 fps and a lighter 540p at 60 fps
 under **Ajustes**. The default is 720p at 30 fps. Tap the profile button to cycle modes. The
 60 fps option requires a compatible AVC decoder, and the app falls back to a

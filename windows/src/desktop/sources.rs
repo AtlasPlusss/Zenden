@@ -210,14 +210,14 @@ fn configure_mode(name: &[u16; 32]) -> bool {
     }
 }
 
-fn session_adapter(path: &str, slot: u8) -> bool {
+fn session_adapter(path: &str, slot: u32) -> bool {
     path.to_ascii_uppercase()
         .starts_with(&format!(r"\\?\SWD#ZENDEN#ANDROIDDISPLAY{slot}#"))
 }
 
 // GDI exposes only the generic hardware ID (MttVDD). Match the PnP instance
 // behind the active source instead, even when another VDD is already running.
-fn session_source(slot: u8) -> Option<[u16; 32]> {
+fn session_source(slot: u32, excluded: &[[u16; 32]]) -> Option<[u16; 32]> {
     let (mut count, mut modes) = (0, 0);
     // QueryDisplayConfig checks both capacities. A topology race is retried by the UI timer.
     unsafe {
@@ -253,7 +253,9 @@ fn session_source(slot: u8) -> Option<[u16; 32]> {
             name.header.size = std::mem::size_of_val(&name) as u32;
             name.header.adapterId = source.adapterId;
             name.header.id = source.id;
-            if DisplayConfigGetDeviceInfo(&raw mut name.header) == 0 {
+            if DisplayConfigGetDeviceInfo(&raw mut name.header) == 0
+                && !excluded.contains(&name.viewGdiDeviceName)
+            {
                 return Some(name.viewGdiDeviceName);
             }
         }
@@ -264,10 +266,10 @@ fn session_source(slot: u8) -> Option<[u16; 32]> {
 pub(super) fn known_extension(
     owner: HWND,
     baseline: &[[u16; 32]],
-    slot: u8,
+    slot: u32,
     configure: &mut bool,
-) -> Result<Option<GraphicsCaptureItem>> {
-    let Some(expected) = session_source(slot) else {
+) -> Result<Option<(GraphicsCaptureItem, [u16; 32])>> {
+    let Some(expected) = session_source(slot, baseline) else {
         return Ok(None);
     };
     for source in available(owner, Some(baseline), Kind::Display)? {
@@ -280,7 +282,12 @@ pub(super) fn known_extension(
                 return Ok(None);
             }
             let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-            return unsafe { interop.CreateForMonitor(monitor) }.map(Some);
+            // A newly published adapter may briefly have no capture surface.
+            // Let the bounded discovery timer enumerate a fresh handle.
+            return match unsafe { interop.CreateForMonitor(monitor) } {
+                Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => Ok(None),
+                result => result.map(|item| Some((item, name))),
+            };
         }
     }
     Ok(None)
@@ -355,6 +362,10 @@ mod tests {
             1
         ));
         assert!(!session_adapter("MttVDD", 1));
+        assert!(session_adapter(
+            r"\\?\SWD#ZENDEN#ANDROIDDISPLAY301#{abc}",
+            301
+        ));
     }
     #[test]
     fn prefer_native_stream_dimensions_at_desktop_refresh() {

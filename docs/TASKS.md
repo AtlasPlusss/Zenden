@@ -172,11 +172,19 @@ emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-022 — Use installed Virtual Display Driver for USB extension
 
-- Priority P1, IN_REVIEW, Master Agent, feature/task-022-virtual-display from
+- Priority P1, MERGED, Master Agent, feature/task-022-virtual-display from
   develop 332fe73. Medium complexity. Requires installed x64 MttVDD 26.12.3.
 - Accept when a new independent monitor streams to Android without selecting
   an existing screen, and Stop restores the original desktop. Guard against
   confusing adapters and against unreviewed DLL versions. Phone check pending.
+
+## TASK-023 — Manage several Android displays in one graph
+
+- P1, IN_REVIEW. Master Agent, feature/task-023-device-graph from develop ff12202.
+  High complexity due to USB discovery, concurrent media workers and shared VDD lifetime.
+- Show each device as a node, preserve independent streams across selection and stop,
+  and allocate distinct virtual outputs. Validate simultaneous playback and unplug
+  with multiple physical devices before marking hardware acceptance complete.
 
 ## Parallelism and ownership
 

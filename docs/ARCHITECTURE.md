@@ -71,14 +71,16 @@ The [Kotlin diagnostic receiver](../android/README.md) consumes the same synthet
 H.264 access units on the Android emulator through an ADB loopback forward. It
 validates decoder interoperability while virtual display creation stays on Windows.
 The [USB preview](../android/README.md#use-one-android-device-as-a-windows-display-over-usb)
-uses the same encoder and Kotlin decoder for live content. Each sender owns
-one temporary IddCx software device and one ADB forward. Device handles from
-slots 1 and 2 are separate. Manual sharing requires an explicit selection.
+uses the same encoder and Kotlin decoder for live content. Each outgoing session owns a capture, codec worker, ADB
+forward and target. An ADB serial identifies the device independently of graph order.
+Extensions share one reference-counted adapter. Its output count is fixed at startup
+using a temporary option.txt for groups. Each stream reserves a different GDI name.
+The adapter is released with the last extension. Manual sharing requires an explicit selection.
 Default builds use the separately installed VirtualDrivers x64 26.12.3 package.
 Extended mode checks the installed DLL digest and launches a windowless elevated
 helper to hold the software-device handle. Only opt-in sample builds stage a driver.
-Automatic capture matches the active adapter path to the requested Zenden slot
-and excludes baseline displays. A temporary 720p mode is preferred at 59–60 Hz. The helper
+Automatic capture matches the active adapter path to Zenden and excludes both
+baseline displays and outputs already assigned to other sessions. A temporary 720p mode is preferred at 59–60 Hz. The helper
 watches the parent process and the session stop event. The Android screen-sharing service uses explicit
 MediaProjection consent and a foreground notification. Windows decodes the phone's
 AVC frames into a latest-only preview using the same authenticated ADB transport.

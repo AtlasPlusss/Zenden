@@ -1,4 +1,6 @@
-use super::{NAV_SCREENS, NAV_SETTINGS, PHONE, SHARE_WINDOW, SOURCE_LIST, START, STOP, UsbSetup};
+use super::{
+    NAV_SCREENS, NAV_SETTINGS, NODE, PAGE, SHARE_WINDOW, SOURCE_LIST, START, STOP, UsbSetup,
+};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -26,6 +28,18 @@ thread_local! {
     static THEME: RefCell<Option<UsbTheme>> = const { RefCell::new(None) };
 }
 
+pub(super) fn row_y(index: usize, count: usize) -> i32 {
+    292 - 34 + (2 * index as i32 + 1 - count as i32) * 39
+}
+
+#[derive(PartialEq, Eq)]
+struct Tile {
+    selected: bool,
+    ready: bool,
+    active: bool,
+    status: &'static str,
+}
+
 struct UsbTheme {
     sidebar_label: HWND,
     card_label: HWND,
@@ -34,11 +48,13 @@ struct UsbTheme {
     fields: [HWND; 4],
     picker: [HWND; 3],
     ready: bool,
-    streaming: bool,
+    tiles: Vec<Tile>,
+    page: usize,
+    pages: usize,
+    active: usize,
     settings: bool,
     choosing: bool,
-    detected: bool,
-    selected: bool,
+
     background: HBRUSH,
     sidebar: HBRUSH,
     panel: HBRUSH,
@@ -64,11 +80,13 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             fields: *fields,
             picker: setup.picker,
             ready: false,
-            streaming: false,
+            tiles: Vec::new(),
+            page: 0,
+            pages: 1,
+            active: 0,
             settings: false,
             choosing: false,
-            detected: false,
-            selected: false,
+
             background: CreateSolidBrush(BACKGROUND),
             sidebar: CreateSolidBrush(SIDEBAR),
             panel: CreateSolidBrush(PANEL),
@@ -87,9 +105,10 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             .map(|(button, _)| button)
             .into_iter()
             .chain(setup.nav)
+            .chain(setup.nodes)
+            .chain(setup.pages)
             .chain([
                 setup.picker[2],
-                setup.device,
                 setup.view,
                 setup.share_window,
                 setup.share_display,
@@ -199,7 +218,7 @@ pub(super) fn style_caption(hwnd: HWND) {
     }
 }
 
-pub(super) fn set_state(hwnd: HWND, ready: bool, streaming: bool, setup: &UsbSetup) {
+pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
     let settings = setup.settings;
     let choosing = setup.sources.is_some();
     let changed = THEME.with(|current| {
@@ -207,27 +226,50 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, streaming: bool, setup: &UsbSet
         let Some(theme) = current.as_mut() else {
             return false;
         };
+        let graph = &setup.graph;
+        let tiles: Vec<_> = graph
+            .visible()
+            .iter()
+            .map(|d| {
+                let stream = graph.streams.get(&d.slot);
+                let status = match stream {
+                    Some(s) if !s.live => "Conectando…",
+                    Some(s) if s.display.is_some() => "Extendiendo",
+                    Some(_) => "Compartiendo",
+                    None if !d.authorized => "Autoriza USB",
+                    None if d.ready => "USB · Listo",
+                    None => "Abre Zenden",
+                };
+                Tile {
+                    selected: graph.selected == Some(d.slot),
+                    ready: d.ready,
+                    active: stream.is_some(),
+                    status,
+                }
+            })
+            .collect();
         let changed = (
             theme.ready,
-            theme.streaming,
             theme.settings,
             theme.choosing,
-            theme.detected,
-            theme.selected,
+            theme.page,
+            theme.pages,
+            theme.active,
         ) != (
             ready,
-            streaming,
             settings,
             choosing,
-            setup.phone_detected,
-            setup.selected_device,
-        );
+            graph.page,
+            graph.pages(),
+            graph.streams.len(),
+        ) || theme.tiles != tiles;
         theme.ready = ready;
-        theme.streaming = streaming;
         theme.settings = settings;
         theme.choosing = choosing;
-        theme.detected = setup.phone_detected;
-        theme.selected = setup.selected_device;
+        theme.page = graph.page;
+        theme.pages = graph.pages();
+        theme.active = graph.streams.len();
+        theme.tiles = tiles;
         changed
     });
     if changed {
@@ -357,32 +399,54 @@ impl UsbTheme {
                 }
             }
 
-            let link = if self.streaming {
-                OUTLINE
-            } else if self.ready {
-                ACCENT
-            } else {
-                BORDER
+            let count = self.tiles.len();
+            let x = if count == 0 { 355 } else { 205 };
+            for (i, tile) in self.tiles.iter().enumerate() {
+                let y = row_y(i, count) + 34;
+                let color = if tile.active {
+                    ACTIVE
+                } else if tile.selected {
+                    OUTLINE
+                } else if tile.ready {
+                    ACCENT
+                } else {
+                    BORDER
+                };
+                // Each edge leaves the PC and ends at its own USB node.
+                SetDCPenColor(dc, color);
+                let _ = MoveToEx(dc, x + 178, 292, None);
+                let _ = LineTo(dc, 402, 292);
+                let _ = LineTo(dc, 448, y);
+                let _ = LineTo(dc, 466, y);
+                box_at(dc, rect(449, y - 3, 456, y + 4), color, color, 7);
+            }
+            box_at(dc, rect(x, 209, x + 184, 375), PANEL, BORDER, 20);
+            box_at(dc, rect(x + 62, 233, x + 122, 274), OUTLINE, OUTLINE, 9);
+            box_at(dc, rect(x + 65, 236, x + 119, 271), INK, INK, 5);
+            box_at(dc, rect(x + 90, 274, x + 95, 283), OUTLINE, OUTLINE, 0);
+            box_at(dc, rect(x + 77, 282, x + 108, 286), OUTLINE, OUTLINE, 3);
+            let old = SelectObject(dc, self.subtitle.into());
+            text_in(dc, "PC", rect(x, 294, x + 184, 329), TEXT);
+            SelectObject(dc, old);
+            let label = match self.active {
+                0 => "Este equipo".into(),
+                1 => "1 transmisión".into(),
+                n => format!("{n} transmisiones"),
             };
-            if self.detected {
-                box_at(dc, rect(418, 291, 532, 293), link, link, 0);
-                box_at(dc, rect(447, 278, 504, 306), PANEL, link, 14);
+            text_in(
+                dc,
+                &label,
+                rect(x, 330, x + 184, 356),
+                if self.active > 0 { ACTIVE } else { MUTED },
+            );
+            if self.pages > 1 {
                 text_in(
                     dc,
-                    "USB",
-                    rect(447, 278, 504, 306),
-                    if self.ready { OUTLINE } else { MUTED },
+                    &format!("{} / {}", self.page + 1, self.pages),
+                    rect(515, 498, 644, 530),
+                    TEXT,
                 );
             }
-            let x = if self.detected { 0 } else { 135 };
-            box_at(dc, rect(207 + x, 214, 418 + x, 370), PANEL, BORDER, 18);
-            box_at(dc, rect(281 + x, 241, 344 + x, 284), OUTLINE, OUTLINE, 9);
-            box_at(dc, rect(284 + x, 244, 341 + x, 281), INK, INK, 6);
-            box_at(dc, rect(310 + x, 284, 315 + x, 294), OUTLINE, OUTLINE, 0);
-            box_at(dc, rect(295 + x, 294, 330 + x, 298), OUTLINE, OUTLINE, 3);
-            let label_font = SelectObject(dc, self.subtitle.into());
-            text_in(dc, "PC", rect(212 + x, 309, 418 + x, 350), TEXT);
-            SelectObject(dc, label_font);
         }
     }
 
@@ -458,28 +522,49 @@ impl UsbTheme {
             FillRect(dc, &item.rcItem, self.background);
             let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             let pen = SelectObject(dc, GetStockObject(DC_PEN));
-            let font = SelectObject(dc, self.subtitle.into());
-            let border = if self.selected {
-                OUTLINE
-            } else if self.ready {
-                ACCENT
-            } else {
-                BORDER
-            };
-            box_at(
-                dc,
-                item.rcItem,
-                if self.selected { INK } else { PANEL },
-                border,
-                18,
-            );
-            box_at(dc, rect(64, 14, 93, 59), OUTLINE, OUTLINE, 10);
-            box_at(dc, rect(66, 16, 91, 57), PANEL, PANEL, 8);
-            box_at(dc, rect(73, 20, 84, 22), OUTLINE, OUTLINE, 2);
-            SetBkMode(dc, TRANSPARENT);
-            text_in(dc, "Android", rect(0, 66, 157, 110), TEXT);
-            if item.itemState.0 & ODS_FOCUS.0 != 0 {
-                let _ = DrawFocusRect(dc, &rect(5, 5, 152, 115));
+            let font = SelectObject(dc, self.body.into());
+            if let Some(tile) = self.tiles.get(item.CtlID as usize - NODE) {
+                let border = if tile.selected {
+                    OUTLINE
+                } else if tile.active {
+                    ACTIVE
+                } else {
+                    BORDER
+                };
+                let bg = if tile.selected { INK } else { PANEL };
+                box_at(dc, item.rcItem, bg, border, 16);
+                box_at(dc, rect(16, 16, 38, 52), OUTLINE, OUTLINE, 7);
+                box_at(dc, rect(18, 18, 36, 50), bg, bg, 5);
+                box_at(dc, rect(24, 21, 30, 23), OUTLINE, OUTLINE, 2);
+                SetBkMode(dc, TRANSPARENT);
+                let mut title = [0; 96];
+                let len = GetWindowTextW(item.hwndItem, &mut title) as usize;
+                SetTextColor(dc, TEXT);
+                DrawTextW(
+                    dc,
+                    &mut title[..len],
+                    &mut rect(51, 9, 217, 34),
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+                let color = if tile.active {
+                    ACTIVE
+                } else if tile.ready {
+                    OUTLINE
+                } else {
+                    MUTED
+                };
+                box_at(dc, rect(52, 43, 59, 50), color, color, 7);
+                let mut status = tile.status.encode_utf16().collect::<Vec<_>>();
+                SetTextColor(dc, color);
+                DrawTextW(
+                    dc,
+                    &mut status,
+                    &mut rect(67, 34, 218, 58),
+                    DT_SINGLELINE | DT_VCENTER,
+                );
+                if item.itemState.0 & ODS_FOCUS.0 != 0 {
+                    let _ = DrawFocusRect(dc, &rect(4, 4, 222, 64));
+                }
             }
             for object in [font, pen, brush] {
                 SelectObject(dc, object);
@@ -488,7 +573,7 @@ impl UsbTheme {
     }
 
     fn button(&self, item: &DRAWITEMSTRUCT) {
-        if item.CtlID as usize == PHONE {
+        if (NODE..NODE + PAGE).contains(&(item.CtlID as usize)) {
             self.phone_tile(item);
             return;
         }

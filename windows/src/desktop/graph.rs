@@ -1,0 +1,329 @@
+use super::*;
+
+pub(super) const PAGE: usize = 5;
+pub(super) const NODE: usize = 200;
+pub(super) const PREV: usize = NODE + PAGE;
+pub(super) const NEXT: usize = PREV + 1;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Device {
+    pub serial: String,
+    pub model: String,
+    pub slot: u32,
+    pub authorized: bool,
+    pub ready: bool,
+}
+
+impl Device {
+    fn discover() -> std::io::Result<Vec<Self>> {
+        Ok(android_adb::Phone::list()?
+            .into_iter()
+            .map(|p| Self {
+                serial: p.serial().to_owned(),
+                model: p.model().to_owned(),
+                slot: 0,
+                authorized: p.authorized(),
+                ready: p.receiver_ready(),
+            })
+            .collect())
+    }
+}
+
+fn reconcile(old: &[Device], mut incoming: Vec<Device>) -> Vec<Device> {
+    // Keep a slot for each surviving serial, even when ADB changes enumeration order.
+    for device in &mut incoming {
+        if let Some(previous) = old.iter().find(|p| p.serial == device.serial) {
+            device.slot = previous.slot;
+        }
+    }
+    let mut used = old
+        .iter()
+        .map(|d| d.slot)
+        .collect::<std::collections::HashSet<_>>();
+    let mut next = 1;
+    for d in &mut incoming {
+        if d.slot == 0 {
+            while used.contains(&next) {
+                next += 1;
+            }
+            d.slot = next;
+            used.insert(next);
+        }
+    }
+    incoming.sort_by_key(|d| d.slot);
+    incoming
+}
+
+pub(super) struct Adapter {
+    pub process: DisplayProcess,
+    pub baseline: Vec<[u16; 32]>,
+    pub capacity: u8,
+}
+pub(super) struct Stream {
+    pub target: android_usb::Target,
+    pub codec: Worker,
+    pub capture: Capture,
+    pub display: Option<std::rc::Rc<Adapter>>,
+    pub output: Option<[u16; 32]>,
+    pub _forward: android_adb::Forward,
+    pub sample: Option<(Instant, u64)>,
+    pub metrics: String,
+    pub live: bool,
+}
+
+impl Stream {
+    fn poll(&mut self) -> Result<bool> {
+        if let Some(display) = &self.display
+            && !display.process.ready()?
+        {
+            return Ok(false);
+        }
+        match self.capture.update()? {
+            CaptureUpdate::Busy => {}
+            CaptureUpdate::SourceClosed => return Ok(false),
+            CaptureUpdate::Active {
+                preview,
+                clear_preview,
+                ..
+            } => {
+                if clear_preview {
+                    self.codec.invalidate()?;
+                }
+                if let Some(frame) = preview {
+                    self.codec.offer(frame)?;
+                }
+            }
+        }
+        let (_, replaced) = self.codec.take()?;
+        let total = self.codec.sent_frames()?;
+        self.live = total > 0;
+        let now = Instant::now();
+        let (last, previous) = *self.sample.get_or_insert((now, total));
+        let elapsed = now.duration_since(last).as_secs_f64();
+        if elapsed >= 1.0 {
+            self.sample = Some((now, total));
+            self.metrics = format!(
+                "{:.0} FPS USB · {replaced} descartados",
+                (total - previous) as f64 / elapsed
+            );
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Graph {
+    pub devices: Vec<Device>,
+    pub selected: Option<u32>,
+    pub page: usize,
+    pub streams: std::collections::BTreeMap<u32, Stream>,
+    discovery: Option<mpsc::Receiver<std::io::Result<Vec<Device>>>>,
+    next_scan: Option<Instant>,
+    error: Option<String>,
+}
+impl Graph {
+    pub fn full(&self) -> bool {
+        let mut outputs = self.streams.values().filter_map(|s| s.display.as_ref());
+        outputs
+            .next()
+            .is_some_and(|adapter| outputs.count() + 1 >= usize::from(adapter.capacity))
+    }
+    pub fn selected_device(&self) -> Option<&Device> {
+        self.devices.iter().find(|d| Some(d.slot) == self.selected)
+    }
+    pub fn current(&self) -> Option<&Stream> {
+        self.streams.get(&self.selected?)
+    }
+    pub fn visible(&self) -> &[Device] {
+        let start = (self.page * PAGE).min(self.devices.len());
+        &self.devices[start..(start + PAGE).min(self.devices.len())]
+    }
+    pub fn pages(&self) -> usize {
+        self.devices.len().div_ceil(PAGE).max(1)
+    }
+    pub fn status(&self) -> String {
+        if let Some(stream) = self.current() {
+            return if !stream.live {
+                "Conectando por USB…"
+            } else if stream.display.is_some() {
+                "Escritorio extendido"
+            } else {
+                "Transmitiendo por USB"
+            }
+            .into();
+        }
+        if let Some(error) = &self.error {
+            return error.clone();
+        }
+        if let Some(d) = self.selected_device() {
+            return if !d.authorized {
+                "Acepta el permiso de depuración USB."
+            } else if !d.ready {
+                "Abre Zenden en Android."
+            } else {
+                "Listo para conectar por USB."
+            }
+            .into();
+        }
+        if self.devices.is_empty() {
+            "Conecta un dispositivo por USB y abre Zenden.".into()
+        } else {
+            "Selecciona un dispositivo en el mapa.".into()
+        }
+    }
+    pub fn select(&mut self, id: usize) {
+        if id == PREV {
+            self.page = self.page.saturating_sub(1);
+        } else if id == NEXT {
+            self.page = (self.page + 1).min(self.pages() - 1);
+        }
+        self.selected = if id == PREV || id == NEXT {
+            None
+        } else {
+            self.visible().get(id - NODE).map(|d| d.slot)
+        };
+    }
+    pub fn poll(&mut self, scan: bool) -> Option<String> {
+        let mut changed = false;
+        let mut failure = None;
+        self.streams.retain(|&slot, stream| {
+            let live = stream.live;
+            let result = stream.poll();
+            changed |= live != stream.live;
+            if matches!(result, Ok(true)) {
+                return true;
+            }
+            if self.selected == Some(slot) {
+                failure = Some(
+                    result
+                        .err()
+                        .map_or_else(|| "La transmisión terminó.".into(), |e| e.message()),
+                );
+            }
+            changed = true;
+            false
+        });
+        if scan {
+            if let Some(rx) = &self.discovery {
+                let result = match rx.try_recv() {
+                    Ok(r) => Some(r),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(Err(std::io::Error::other(
+                        "Se interrumpió la detección USB.",
+                    ))),
+                };
+                if let Some(result) = result {
+                    self.discovery = None;
+                    match result {
+                        Ok(rows) => {
+                            let updated = reconcile(&self.devices, rows);
+                            changed |= self.error.take().is_some() || updated != self.devices;
+                            self.devices = updated;
+                            self.streams.retain(|slot, _| {
+                                self.devices.iter().any(|d| d.slot == *slot && d.authorized)
+                            });
+                            if let Some(index) = self
+                                .devices
+                                .iter()
+                                .position(|d| Some(d.slot) == self.selected)
+                            {
+                                self.page = index / PAGE;
+                            } else {
+                                self.selected = None;
+                                self.page = self.page.min(self.pages() - 1);
+                            }
+                        }
+                        Err(error) => {
+                            let msg = error.to_string();
+                            changed |= self.error.as_ref() != Some(&msg);
+                            self.error = Some(msg);
+                        }
+                    }
+                }
+            }
+            if self.discovery.is_none() && self.next_scan.is_none_or(|t| Instant::now() >= t) {
+                self.next_scan = Some(Instant::now() + Duration::from_secs(2));
+                let (tx, rx) = mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("zenden-usb-discovery".into())
+                    .spawn(move || {
+                        let _ = tx.send(Device::discover());
+                    }) {
+                    Ok(_) => self.discovery = Some(rx),
+                    Err(e) => failure = Some(e.to_string()),
+                }
+            }
+        }
+        failure.or_else(|| changed.then(|| self.status()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn device(n: u32) -> Device {
+        Device {
+            serial: n.to_string(),
+            model: "Tablet".into(),
+            authorized: true,
+            ready: true,
+            slot: 0,
+        }
+    }
+    #[test]
+    fn survivors_keep_slots_and_new_phones_do_not_inherit_just_removed_sessions() {
+        let old = reconcile(&[], vec![device(1), device(2), device(3)]);
+        let new = reconcile(&old, vec![device(4), device(3), device(1)]);
+        assert_eq!(new.iter().map(|d| d.slot).collect::<Vec<_>>(), [1, 3, 4]);
+        assert_eq!(new[1].serial, "3");
+    }
+    #[test]
+    fn selecting_and_paging_in_one_window() -> Result<()> {
+        let _apartment = Apartment::initialize()?;
+        let mut window = create_window(true)?;
+        let mut setup = UsbSetup::create(window.hwnd)?;
+        setup.graph.devices = reconcile(&[], (1..=8).map(device).collect());
+        usb_theme::install(
+            [(window.start, 305), (window.send, 358), (window.stop, 411)],
+            &setup,
+            window.status,
+            window.metrics,
+        );
+        window.usb_setup = Some(setup);
+        window.update_controls();
+        window.command(NODE + 2)?;
+        window.command(START)?;
+        let setup = window.usb_setup.as_ref().unwrap();
+        assert_eq!(setup.graph.selected, Some(3));
+        assert!(setup.share_menu);
+        window.command(NEXT)?;
+        window.command(NODE + 1)?;
+        let setup = window.usb_setup.as_ref().unwrap();
+        assert_eq!(setup.graph.selected, Some(7));
+        assert!(!setup.share_menu);
+        assert_eq!(window_text(setup.nodes[1]), "7 · Tablet");
+        window.command(PREV)?;
+        assert!(window.usb_setup.as_ref().unwrap().graph.selected.is_none());
+        // The hidden fixture owns its window and has no active capture or USB session.
+        unsafe { DestroyWindow(window.hwnd)? };
+        Ok(())
+    }
+    #[test]
+    fn navigate_all_devices_and_clear_stale_selection() {
+        let mut graph = Graph {
+            devices: reconcile(&[], (1..=13).map(device).collect()),
+            ..Default::default()
+        };
+        for slot in 1..=13 {
+            graph.select(NODE + (slot - 1) % PAGE);
+            assert_eq!(graph.selected, Some(slot as u32));
+            if slot % PAGE == 0 {
+                graph.select(NEXT);
+                assert!(graph.selected.is_none());
+            }
+        }
+        assert_eq!(graph.visible().len(), 3);
+        graph.select(PREV);
+        assert_eq!(graph.page, 1);
+    }
+}
