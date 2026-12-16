@@ -240,5 +240,6 @@ detached worktree was observed and left untouched.
 ## USB frame cadence — TASK-030
 
 - Master Agent, primary worktree, perf/task-030-usb-frame-rate from TASK-029
-  138aa27. Windows capture pacing and CPU conversion. The owner's physical
-  extension was preserved while testing an independent animated window.
+  138aa27. Windows capture pacing, CPU conversion, and Android fast decoder
+  configuration. The owner authorized restarting their physical USB extension
+  to measure the new Windows and Android builds using an animated test window.

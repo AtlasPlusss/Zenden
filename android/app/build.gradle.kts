@@ -13,7 +13,7 @@ android {
         applicationId = "com.zenden.receiver"
         minSdk = 30
         targetSdk = 36
-        versionCode = 8
+        versionCode = 9
         versionName = "0.1.0"
     }
 

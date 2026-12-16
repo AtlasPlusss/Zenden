@@ -233,10 +233,13 @@ test verifies that cancellation releases a blocked Windows Wi-Fi read.
 Physical reverse playback and virtual-display teardown were not exercised.
 
 TASK-030 observed 24–30 fps submitted to the SM-T500 surface on the existing
-USB 60 fps profile. GDI showed the virtual monitor at 1280 × 720 and 60 Hz.
-The candidate paces capture by presentation timestamps and skips an intermediate
-image copy at matching resolutions. In a synthetic 720p test, the conversion
-step took 1.8 ms on average compared with 2.5 ms before the change. A capture
-test with an animated window produced 43–52 Windows capture frames per second
-with the candidate. This run does not establish sustained 50–60 fps end to end
-on the SM-T500. The owner's physical extension stayed active during these tests.
+USB 60 fps profile. The virtual monitor was already at 1280 × 720 and 60 Hz.
+An independent 60 Hz pattern measured 46–51 Windows capture fps with the default
+16 ms capture floor and 57–60 fps after removing it. Zenden keeps its own copy
+cadence based on presentation timestamps and skips an intermediate image copy at
+matching resolutions. Android requests a real-time decoder operating rate of 60
+for the fast profiles. On the physical SM-T500 across five two-second samples,
+the final 720p USB test submitted 58–59 fps to the Android surface while Windows
+sent 56–61 fps. Switching to 540p in the same session submitted 59–60 fps across
+another five samples. The pattern averaged 60.2–60.3 fps. These are short
+synthetic runs through the real extended desktop, sender, USB, and receiver.
