@@ -88,8 +88,9 @@ internal class ReceiverSession(
                     val light = if (lightFastDecoder != null) 16 else 0
                     UsbPairing.open(it, capability = (1 or 32 or hd or light).toByte())
                 }
+                wifi?.startDiscovery()
                 if (pairing != null) server.soTimeout = 200
-                report(if (wifi != null) "En espera por Wi-Fi. Vincula el código en el PC." else if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
+                report(if (wifi != null) "En espera por Wi-Fi. Envía la solicitud desde Zenden en el PC." else if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
                 while (!stopped && wifi?.expired()!=true) {
                     if (pairing != null) pairing.offer()
                     val accepted = try { server.accept() } catch (_: SocketTimeoutException) { continue }
@@ -103,6 +104,7 @@ internal class ReceiverSession(
                             val key = wifi?.key ?: pairing?.key ?: usbKey
                             if (live && key == null) throw IOException("USB session is not paired")
                             val rendered = decode(socket, key) { pairing?.consume(); authenticated = true }
+                            if (rendered == null) return@use
                             report(if (live) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
                         } catch (error: IOException) {
                             if (!stopped) {
@@ -121,20 +123,22 @@ internal class ReceiverSession(
                     }
                     if (wifi != null && authenticated) return
                 }
-                if (wifi != null && !stopped) report("El código Wi-Fi expiró.")
+                if (wifi != null && !stopped) report("La búsqueda Wi-Fi expiró.")
             }
         } catch (_: IOException) {
             if (!stopped) report("No se pudo abrir el receptor local.")
         } finally {
             close()
+            wifi?.closeDiscovery()
             pairing?.close()
             onFinished()
         }
     }
 
-    private fun decode(socket: Socket, usbKey: ByteArray?, onAuthenticated: () -> Unit): Int {
+    private fun decode(socket: Socket, usbKey: ByteArray?, onAuthenticated: () -> Unit): Int? {
         socket.soTimeout = 4_000
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+        if (wifi?.handleApproval(input, socket.getOutputStream()) == true) return null
         val mode = if (usbKey == null) AndroidUsbProtocol.Mode.LEGACY else {
             val mode = AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
             onAuthenticated()

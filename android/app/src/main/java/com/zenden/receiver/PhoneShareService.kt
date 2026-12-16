@@ -91,6 +91,7 @@ internal class PhoneShareService : Service() {
                     if (!stopped) Log.w(TAG, "Could not share the phone display", error)
                 } finally {
                     // Release the listener and pairing FIFO before allowing the receiver to restart.
+                    wifi?.closeDiscovery()
                     active = false
                     stopSelf()
                 }
@@ -137,6 +138,7 @@ internal class PhoneShareService : Service() {
             listener.reuseAddress = true
             if (wifi == null) listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
             listener.soTimeout = 200
+            wifi?.startDiscovery()
             val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = 6) else null
             usb.use { pairing ->
                 val deadline = System.nanoTime() + 90_000_000_000L
@@ -152,6 +154,7 @@ internal class PhoneShareService : Service() {
                         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 128 * 1024))
                         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
                         val mode = try {
+                            if (wifi?.handleApproval(input, output) == true) return@connectionScope
                             AndroidUsbProtocol.authenticate(input, output, key, sendPhone = true)
                         } catch (_: IOException) {
                             return@connectionScope

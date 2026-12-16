@@ -35,6 +35,7 @@ const NAV_SCREENS: usize = 105;
 const NAV_SETTINGS: usize = 106;
 const WIFI: usize = 119;
 const PAIR: usize = 120;
+const WIFI_SCAN: usize = 121;
 const REFRESH_SOURCES: usize = 107;
 use graph::{NEXT, NODE, PAGE, PREV};
 mod graph;
@@ -88,7 +89,10 @@ struct UsbSetup {
     controls: [HWND; 4],
     heading: [HWND; 3],
     nav: [HWND; 3],
-    pairing: [HWND; 2],
+    pairing: [HWND; 4],
+    wifi_devices: Vec<crate::lan::WifiDevice>,
+    wifi_task: Option<mpsc::Receiver<crate::lan::WifiEvent>>,
+    wifi_confirmation: Option<crate::lan::Pairing>,
     wifi_settings: bool,
     picker: [HWND; 3],
     nodes: [HWND; PAGE],
@@ -126,6 +130,21 @@ struct UsbSetup {
 }
 
 impl UsbSetup {
+    fn scan_wifi(&mut self) -> Result<()> {
+        self.wifi_confirmation = None;
+        unsafe {
+            SetWindowTextW(self.pairing[3], w!(""))?;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("zenden-wifi-discovery".into())
+            .spawn(move || {
+                let _ = tx.send(crate::lan::WifiEvent::Devices(crate::lan::discover()));
+            })?;
+        self.wifi_task = Some(rx);
+        Ok(())
+    }
+
     fn create(owner: HWND) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None)? }.into();
         let child = |class, text, styles, id: usize, bounds: (i32, i32, i32, i32)| {
@@ -224,23 +243,34 @@ impl UsbSetup {
                 )?,
             ],
             wifi_settings: false,
+            wifi_devices: Vec::new(),
+            wifi_task: None,
+            wifi_confirmation: None,
             pairing: [
                 field(
-                    w!("EDIT"),
+                    w!("COMBOBOX"),
                     w!(""),
-                    WS_BORDER | WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32),
+                    WS_VSCROLL | WS_TABSTOP | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
                     217,
                     173,
                     448,
-                    38,
+                    210,
                 )?,
                 child(
                     w!("BUTTON"),
-                    w!("Vincular dispositivo"),
+                    w!("Enviar solicitud"),
                     WS_TABSTOP,
                     PAIR,
                     (217, 230, 218, 42),
                 )?,
+                child(
+                    w!("BUTTON"),
+                    w!("Volver a buscar"),
+                    WS_TABSTOP,
+                    WIFI_SCAN,
+                    (448, 230, 217, 42),
+                )?,
+                field(w!("STATIC"), w!(""), label, 217, 296, 448, 34)?,
             ],
             picker: [
                 field(
@@ -454,26 +484,55 @@ impl Window {
                 }
                 return Ok(());
             }
-            if command == PAIR && setup.wifi_settings {
-                let code = window_text(setup.pairing[0]);
-                let Some(pairing) = crate::lan::Pairing::parse(&code) else {
-                    self.status("Pega el código completo que aparece en Android.");
+            if setup.wifi_settings && matches!(command, PAIR | WIFI_SCAN) {
+                if setup.wifi_task.is_some() {
+                    return Ok(());
+                }
+                if command == WIFI_SCAN {
+                    setup.scan_wifi()?;
+                    self.controls("Buscando teléfonos en la red local…");
+                    return Ok(());
+                }
+                if let Some(pairing) = setup.wifi_confirmation.take() {
+                    setup.graph.add_wifi(pairing)?;
+                    setup.wifi_settings = false;
+                    setup.settings = false;
+                    unsafe {
+                        SetWindowTextW(setup.pairing[3], w!(""))?;
+                        SetWindowTextW(setup.heading[1], w!("Pantallas"))?;
+                    }
+                    self.controls("Dispositivo vinculado. Elige qué pantalla compartir.");
+                    return Ok(());
+                }
+                // The drop-down items are mapped to this discovery snapshot.
+                let index = unsafe { SendMessageW(setup.pairing[0], CB_GETCURSEL, None, None) }.0;
+                let Some(device) = setup.wifi_devices.get(index as usize) else {
+                    self.status("Selecciona un teléfono para enviar la solicitud.");
                     return Ok(());
                 };
-                setup.graph.add_wifi(pairing)?;
-                setup.settings = false;
-                setup.wifi_settings = false;
-                unsafe {
-                    SetWindowTextW(setup.pairing[0], w!(""))?;
-                    SetWindowTextW(setup.heading[1], w!("Pantallas"))?;
-                }
-                self.controls("Dispositivo añadido.");
+                let address = device.address;
+                let (send, receive) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("zenden-wifi-approval".into())
+                    .spawn(move || {
+                        let result = crate::lan::request(address, |code| {
+                            let _ = send.send(crate::lan::WifiEvent::Compare(code));
+                        });
+                        let _ = send.send(crate::lan::WifiEvent::Paired(result));
+                    })?;
+                setup.wifi_task = Some(receive);
+                self.controls("Enviando la solicitud al teléfono…");
                 return Ok(());
             }
             if matches!(command, NAV_SCREENS | NAV_SETTINGS | WIFI) {
-                if setup.sources.is_none() && setup.pending.is_none() && setup.forward.is_none() {
+                if setup.sources.is_none()
+                    && setup.pending.is_none()
+                    && setup.forward.is_none()
+                    && setup.wifi_task.is_none()
+                {
                     setup.settings = command != NAV_SCREENS;
                     setup.wifi_settings = command == WIFI;
+                    setup.wifi_confirmation = None;
                     unsafe {
                         SetWindowTextW(
                             setup.heading[1],
@@ -487,7 +546,8 @@ impl Window {
                         )?;
                     }
                     if setup.wifi_settings {
-                        self.controls("Pega el código generado por Zenden en Android.");
+                        setup.scan_wifi()?;
+                        self.controls("Buscando teléfonos en la red local…");
                     } else {
                         let status = setup.graph.status();
                         self.controls(&status);
@@ -769,6 +829,73 @@ impl Window {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if let Some(setup) = self.usb_setup.as_mut()
+            && let Some(task) = setup.wifi_task.as_ref()
+        {
+            let status = match task.try_recv() {
+                Ok(crate::lan::WifiEvent::Devices(result)) => {
+                    setup.wifi_task = None;
+                    setup.wifi_devices = result.unwrap_or_default();
+                    unsafe {
+                        SendMessageW(setup.pairing[0], CB_RESETCONTENT, None, None);
+                        for device in &setup.wifi_devices {
+                            let model = if device.label.trim().is_empty() {
+                                "Android"
+                            } else {
+                                device.label.as_str()
+                            };
+                            let label = HSTRING::from(format!("{model} · {}", device.address));
+                            SendMessageW(
+                                setup.pairing[0],
+                                CB_ADDSTRING,
+                                None,
+                                Some(LPARAM(label.as_ptr() as isize)),
+                            );
+                        }
+                        SendMessageW(setup.pairing[0], CB_SETCURSEL, Some(WPARAM(0)), None);
+                    }
+                    if setup.wifi_devices.is_empty() {
+                        "No encontré dispositivos. Abre Wi-Fi local en Android y vuelve a buscar."
+                            .into()
+                    } else {
+                        "Selecciona el teléfono y envía la solicitud.".into()
+                    }
+                }
+                Ok(crate::lan::WifiEvent::Compare(code)) => {
+                    unsafe {
+                        SetWindowTextW(setup.pairing[3], &HSTRING::from(code))?;
+                    }
+                    "Compara el código con Android y acepta allí.".into()
+                }
+                Ok(crate::lan::WifiEvent::Paired(result)) => {
+                    setup.wifi_task = None;
+                    match result {
+                        Ok(pairing) => {
+                            setup.wifi_confirmation = Some(pairing);
+                            "Confirma en el PC solo si viste el mismo código en Android.".into()
+                        }
+                        Err(error) => {
+                            unsafe {
+                                SetWindowTextW(setup.pairing[3], w!(""))?;
+                            }
+                            error.to_string()
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    setup.wifi_task = None;
+                    unsafe {
+                        SetWindowTextW(setup.pairing[3], w!(""))?;
+                    }
+                    "La búsqueda o solicitud se interrumpió.".into()
+                }
+                Err(TryRecvError::Empty) => String::new(),
+            };
+            if !status.is_empty() {
+                self.controls(&status);
+            }
+        }
+
         if let Some(setup) = self.usb_setup.as_mut()
             && let Some(pending) = setup.pending.as_ref()
         {
@@ -1147,6 +1274,23 @@ impl Window {
             };
             self.set_metrics(quality);
             unsafe {
+                let _ = SetWindowTextW(
+                    setup.pairing[1],
+                    if setup.wifi_confirmation.is_some() {
+                        w!("Confirmar coincidencia")
+                    } else {
+                        w!("Enviar solicitud")
+                    },
+                );
+                let _ = EnableWindow(
+                    setup.pairing[0],
+                    setup.wifi_task.is_none() && setup.wifi_confirmation.is_none(),
+                );
+                let _ = EnableWindow(
+                    setup.pairing[1],
+                    setup.wifi_task.is_none() && !setup.wifi_devices.is_empty(),
+                );
+                let _ = EnableWindow(setup.pairing[2], setup.wifi_task.is_none());
                 for control in setup.pairing {
                     let _ = ShowWindow(
                         control,
@@ -1851,6 +1995,7 @@ extern "system" fn window_proc(
                             | NAV_SETTINGS
                             | WIFI
                             | PAIR
+                            | WIFI_SCAN
                             | REFRESH_SOURCES
                             | NODE
                             ..=NEXT

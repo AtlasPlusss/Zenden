@@ -154,17 +154,6 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             setTextIsSelectable(true)
         }
         card.addView(pairing)
-        pairing.setOnClickListener {
-            val code = pairing.text.toString()
-            if (code.isNotBlank()) {
-                val clip = android.content.ClipData.newPlainText("Código Zenden", code)
-                clip.description.extras = android.os.PersistableBundle().apply {
-                    putBoolean("android.content.extra.IS_SENSITIVE", true)
-                }
-                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-                Toast.makeText(this, "Código copiado", Toast.LENGTH_SHORT).show()
-            }
-        }
         share = actionTile("Compartir teléfono", R.drawable.tile_phone, 0xff5d36ad.toInt()) {
             if (sharing || PhoneShareService.active) {
                 stopService(Intent(this, PhoneShareService::class.java))
@@ -314,6 +303,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         shareStartedAt = android.os.SystemClock.elapsedRealtime()
         val wifi = wifiPairing
         wifiPairing = null
+        if(wifi != null) waitForWifi(wifi)
         PhoneShareService.pendingWifi = wifi
         val service = Intent(this, PhoneShareService::class.java).putExtra(PhoneShareService.CONSENT, data)
         try {
@@ -323,8 +313,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             finishSharing()
             return
         }
-        if (wifi != null) showWifiCode(wifi)
-        else status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
+        if (wifi == null) status.text = "En el PC, selecciona Android y pulsa Ver pantalla."
         updateButtons()
         updates.removeCallbacks(watchSharing)
         updates.post(watchSharing)
@@ -360,7 +349,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         val key = if (mode == Mode.MANUAL) AndroidUsbProtocol.newKey() else null
         pairing.text = key?.joinToString("") { "%02x".format(it.toInt() and 0xff) }.orEmpty()
         pairing.visibility = if (key == null) View.GONE else View.VISIBLE
-        if (wifi != null) showWifiCode(wifi) else status.text = "Preparando el receptor…"
+        if (wifi != null) waitForWifi(wifi) else status.text = "Preparando el receptor…"
         val next = ReceiverSession(
             video.holder.surface,
             key,
@@ -465,10 +454,31 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         if (listenOnOpen) startSession(Mode.USB)
     }
 
-    private fun showWifiCode(wifi: WifiPairing) {
-        pairing.text = wifi.code
-        pairing.visibility = View.VISIBLE
-        status.text = "Copia el código. En el PC, elige Añadir por Wi-Fi."
+    private fun waitForWifi(wifi: WifiPairing) {
+        pairing.visibility = View.GONE
+        status.text = "En el PC, abre Añadir Wi-Fi y selecciona este dispositivo."
+        wifi.confirm = { code, answer ->
+            runOnUiThread {
+                if (!foreground || isFinishing || isDestroyed) {
+                    answer(false)
+                    return@runOnUiThread
+                }
+                val prompt = android.app.AlertDialog.Builder(this)
+                    .setTitle("¿Vincular con el PC?")
+                    .setMessage("Compara este código con el que muestra Zenden en Windows. Acepta solo si coinciden.\n\n$code")
+                    .setNegativeButton("Rechazar") { _, _ -> answer(false) }
+                    .setPositiveButton("Vincular") { _, _ -> answer(true) }
+                    .setOnCancelListener { answer(false) }
+                    .create()
+                prompt.show()
+                updates.postDelayed({
+                    if (prompt.isShowing) {
+                        answer(false)
+                        prompt.dismiss()
+                    }
+                }, 29_000)
+            }
+        }
     }
 
     private fun updateButtons() {

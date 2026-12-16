@@ -195,9 +195,15 @@ emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-025 — Add encrypted local Wi-Fi and simplify menus
 
-- P1, IN_REVIEW. Master Agent, feature/task-025-local-wifi from develop 6b0a255.
+- P1, MERGED. Master Agent, feature/task-025-local-wifi from develop 6b0a255.
 - Offer both video directions and Windows extension on an authenticated local
   Wi-Fi link without ADB. Keep USB profiles and simplify the connection menus.
+
+## TASK-026 — Discover Wi-Fi devices and approve pairing on Android
+
+- P1, IN_REVIEW. Master Agent, feature/task-026-wifi-approval from develop f32d0bf.
+- Replace manual entry with LAN discovery and explicit Android approval tied to
+  the Windows TLS session. Keep video encrypted and authenticated.
 
 ## Parallelism and ownership
 

@@ -119,6 +119,7 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
                 setup.cursor_button,
                 setup.resolution,
                 setup.pairing[1],
+                setup.pairing[2],
                 setup.touch,
             ])
         {

@@ -12,34 +12,124 @@ pub(crate) fn local_address(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local()
 }
 
-impl Pairing {
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.trim().split('/');
-        if parts.next()? != "zenden1" {
-            return None;
-        }
-        let address = parts.next()?.parse().ok().filter(|ip| local_address(*ip))?;
-        let pin = hex(parts.next()?)?;
-        let key = hex(parts.next()?)?;
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(Self { address, pin, key })
-    }
+pub(crate) struct WifiDevice {
+    pub address: Ipv4Addr,
+    pub label: String,
 }
 
-fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    if text.len() != 2 * N {
-        return None;
-    }
-    let mut data = [0; N];
-    for (byte, pair) in data.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
-        if !pair.iter().all(u8::is_ascii_hexdigit) {
-            return None;
+pub(crate) enum WifiEvent {
+    Devices(io::Result<Vec<WifiDevice>>),
+    Compare(String),
+    Paired(io::Result<Pairing>),
+}
+
+pub(crate) fn discover() -> io::Result<Vec<WifiDevice>> {
+    use std::net::{SocketAddr, UdpSocket};
+    use std::time::{Duration, Instant};
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.set_broadcast(true)?;
+    let mut request = *b"ZDD1........";
+    random(&mut request[4..])?;
+    let mut expected = request;
+    expected[..4].copy_from_slice(b"ZDO1");
+    let started = Instant::now();
+    let duration = Duration::from_millis(1100);
+    let mut devices: Vec<WifiDevice> = Vec::new();
+    socket.send_to(&request, (Ipv4Addr::BROADCAST, 7803))?;
+    let mut buf = [0; 128];
+    while devices.len() < 12 {
+        let left = duration.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break;
         }
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        socket.set_read_timeout(Some(left))?;
+        match socket.recv_from(&mut buf) {
+            Ok((n, SocketAddr::V4(peer)))
+                if peer.port() == 7803
+                    && local_address(*peer.ip())
+                    && n >= 12
+                    && buf[..12] == expected =>
+            {
+                if !devices.iter().any(|device| &device.address == peer.ip()) {
+                    let label = std::str::from_utf8(&buf[12..n])
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+                        .take(35)
+                        .collect();
+                    devices.push(WifiDevice {
+                        address: *peer.ip(),
+                        label,
+                    });
+                }
+            }
+            Ok(_) => (),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
+            Err(error) => return Err(error),
+        }
     }
-    Some(data)
+    devices.sort_by_key(|device| device.address);
+    Ok(devices)
+}
+
+pub(crate) fn request(address: Ipv4Addr, compare: impl FnOnce(String)) -> io::Result<Pairing> {
+    use std::time::Duration;
+    let (mut stream, pin) = Stream::open(address, Duration::from_secs(5))?;
+    let mut nonce = [0; 32];
+    random(&mut nonce)?;
+    compare(comparison(pin, nonce)?);
+    stream.write_all(b"ZPW1")?;
+    stream.write_all(&nonce)?;
+    stream.flush()?;
+    stream
+        .0
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(35)))?;
+    let mut response = [0; 1];
+    stream.read_exact(&mut response)?;
+    if response != [1] {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Android rechazó la solicitud o esta caducó.",
+        ));
+    }
+    let mut key = [0; 16];
+    stream.read_exact(&mut key)?;
+    Ok(Pairing { address, pin, key })
+}
+
+fn random(bytes: &mut [u8]) -> io::Result<()> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    // System-preferred RNG, with no provider handle and a valid output slice.
+    unsafe { BCryptGenRandom(None, bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok() }
+        .map_err(io::Error::other)
+}
+
+fn sha256(bytes: &[u8]) -> io::Result<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut digest = [0; 32];
+    // The CNG SHA-256 pseudo-handle has no ownership and writes to this buffer.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest).ok() }
+        .map_err(io::Error::other)?;
+    Ok(digest)
+}
+
+fn comparison(pin: [u8; 32], nonce: [u8; 32]) -> io::Result<String> {
+    let digest = sha256(&[b"Zenden Wi-Fi approval v1".as_slice(), &pin, &nonce].concat())?;
+    Ok(digest[..8]
+        .chunks_exact(2)
+        .map(|pair| format!("{:02X}{:02X}", pair[0], pair[1]))
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 pub(crate) enum Link {
@@ -70,9 +160,25 @@ impl Link {
 pub(crate) struct Stream(native_tls::TlsStream<TcpStream>);
 impl Stream {
     pub fn connect(pairing: Pairing, timeout: std::time::Duration) -> io::Result<Self> {
-        let socket =
-            TcpStream::connect_timeout(&SocketAddrV4::new(pairing.address, 7802).into(), timeout)
-                .map_err(|error| {
+        let (stream, pin) = Self::open(pairing.address, timeout)?;
+        if pin != pairing.pin {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cambió el certificado de Android. Vuelve a emparejar.",
+            ));
+        }
+        Ok(stream)
+    }
+
+    fn open(address: Ipv4Addr, timeout: std::time::Duration) -> io::Result<(Self, [u8; 32])> {
+        if !local_address(address) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Solo se admiten direcciones locales.",
+            ));
+        }
+        let socket = TcpStream::connect_timeout(&SocketAddrV4::new(address, 7802).into(), timeout)
+            .map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     "Android no responde por Wi-Fi. Revisa la red y vuelve a generar el código.",
@@ -82,36 +188,22 @@ impl Stream {
         socket.set_write_timeout(Some(timeout))?;
         socket.set_nodelay(true)?;
         let fail = |_| io::Error::other("No se pudo establecer TLS con Android.");
-        // Accept the self-issued leaf only when its exact SHA-256 matches the
-        // code entered by the user. Send no pairing proof or video beforehand.
+        // The caller verifies the leaf pin or obtains interactive approval before any secret or video.
         let tls = native_tls::TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
             .danger_accept_invalid_certs(true)
             .danger_accept_invalid_hostnames(true)
             .build()
             .map_err(fail)?;
-        let stream = tls
-            .connect(&pairing.address.to_string(), socket)
-            .map_err(|_| {
-                io::Error::other("No se pudo conectar por Wi-Fi. Abre el modo Wi-Fi en Android.")
-            })?;
+        let stream = tls.connect(&address.to_string(), socket).map_err(|_| {
+            io::Error::other("No se pudo conectar por Wi-Fi. Abre el modo Wi-Fi en Android.")
+        })?;
         let cert = stream
             .peer_certificate()
             .map_err(fail)?
             .ok_or_else(|| io::Error::other("Android no presentó su certificado."))?;
         let der = cert.to_der().map_err(fail)?;
-        use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-        let mut pin = [0; 32];
-        // The CNG SHA-256 pseudo-handle has no ownership and writes to this buffer.
-        unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &der, &mut pin).ok() }
-            .map_err(io::Error::other)?;
-        if pin != pairing.pin {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "El certificado no coincide. Usa el código mostrado por Android.",
-            ));
-        }
-        Ok(Self(stream))
+        Ok((Self(stream), sha256(&der)?))
     }
 }
 impl Read for Stream {
@@ -132,17 +224,16 @@ impl Write for Stream {
 mod tests {
     use super::*;
     #[test]
-    fn pairing_accepts_only_local_addresses_and_exact_fields() {
-        let code = format!(
-            "zenden1/192.168.1.3/{}/{}",
-            "ab".repeat(32),
-            "cd".repeat(16)
-        );
-        let pairing = Pairing::parse(&code).unwrap();
-        assert_eq!(pairing.pin, [0xab; 32]);
-        assert_eq!(pairing.key, [0xcd; 16]);
-        assert!(Pairing::parse(&code.replace("192.168.1.3", "1.1.1.1")).is_none());
-        assert!(Pairing::parse(&code.replace("192.168.1.3", "127.0.0.1")).is_none());
-        assert!(Pairing::parse(&(code + "/extra")).is_none());
+    fn wifi_peer_must_be_local() {
+        assert!(local_address(Ipv4Addr::new(192, 168, 1, 3)));
+        assert!(!local_address(Ipv4Addr::LOCALHOST));
+        assert!(!local_address(Ipv4Addr::new(1, 1, 1, 1)));
+    }
+    #[test]
+    fn comparison_is_bound_to_both_nonce_and_certificate() {
+        let code = comparison([1; 32], [2; 32]).unwrap();
+        assert_eq!(code.len(), 19);
+        assert_ne!(code, comparison([1; 32], [3; 32]).unwrap());
+        assert_ne!(code, comparison([0; 32], [2; 32]).unwrap());
     }
 }
