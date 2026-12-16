@@ -190,7 +190,7 @@ pub(crate) struct DisplayProcess {
 }
 
 impl DisplayProcess {
-    pub(crate) fn launch(owner: HWND, slot: u8) -> Result<Self> {
+    pub(crate) fn launch(owner: HWND, count: u8) -> Result<Self> {
         let mut nonce = [0u8; 16];
         // Use a fresh name for each launch so an earlier helper cannot signal this session.
         unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
@@ -198,7 +198,7 @@ impl DisplayProcess {
         let (stop_name, ready_name) = event_names(&nonce);
         let path = HSTRING::from(std::env::current_exe()?.as_os_str());
         let parameters = HSTRING::from(format!(
-            "--display-helper {} {slot} {nonce}",
+            "--display-helper {} {count} {nonce}",
             std::process::id()
         ));
         // All string buffers stay live through ShellExecuteExW. No child window is opened.
@@ -272,17 +272,44 @@ fn event_names(nonce: &str) -> (HSTRING, HSTRING) {
     )
 }
 
-pub(crate) fn run_helper(pid: &str, slot: &str, nonce: &str) -> Result<()> {
+// MttVDD reads its monitor count once during adapter startup. Use its legacy
+// option.txt fallback only in a new directory. Never rewrite an existing configuration.
+struct MonitorOptions(String);
+impl MonitorOptions {
+    const DIR: &'static str = r"C:\VirtualDisplayDriver";
+    const FILE: &'static str = r"C:\VirtualDisplayDriver\option.txt";
+    fn create(count: u8) -> Result<Option<Self>> {
+        use std::io::Write;
+        if count == 1 || !package::DRIVER.is_empty() {
+            return Ok(None);
+        }
+        fs::create_dir(Self::DIR)?;
+        let mut file = fs::File::create_new(Self::FILE)?;
+        let options = Self(format!("{count}\n1280,720,60\n1920,1080,60\n"));
+        file.write_all(options.0.as_bytes())?;
+        Ok(Some(options))
+    }
+}
+impl Drop for MonitorOptions {
+    fn drop(&mut self) {
+        if fs::read_to_string(Self::FILE).is_ok_and(|text| text == self.0) {
+            let _ = fs::remove_file(Self::FILE);
+            let _ = fs::remove_dir(Self::DIR);
+        }
+    }
+}
+
+pub(crate) fn run_helper(pid: &str, count: &str, nonce: &str) -> Result<()> {
     let pid = pid
         .parse::<u32>()
         .ok()
         .filter(|&id| id != 0)
         .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
-    let slot = match slot {
-        "1" => 1,
-        "2" => 2,
-        _ => return Err(Error::from_hresult(E_INVALIDARG)),
-    };
+    let count = count
+        .parse::<u8>()
+        .ok()
+        .filter(|slot| *slot > 0)
+        .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
     if nonce.len() != 32 || !nonce.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return Err(Error::from_hresult(E_INVALIDARG));
     }
@@ -304,7 +331,8 @@ pub(crate) fn run_helper(pid: &str, slot: &str, nonce: &str) -> Result<()> {
     if unsafe { WaitForMultipleObjects(&exits, false, 0) } != WAIT_TIMEOUT {
         return Ok(());
     }
-    let device = VirtualDisplay::create(slot)?;
+    let _options = MonitorOptions::create(count)?;
+    let device = VirtualDisplay::create(1)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while !device.ready()? {
         match unsafe { WaitForMultipleObjects(&exits, false, 50) } {
@@ -330,23 +358,20 @@ pub(crate) struct VirtualDisplay {
 }
 
 impl VirtualDisplay {
-    pub(crate) fn create(slot: u8) -> Result<Self> {
+    pub(crate) fn create(slot: u32) -> Result<Self> {
         let result = Box::new(OnceLock::new());
-        let (instance, description) = if slot == 1 {
-            (w!("AndroidDisplay1"), w!("Zenden Android Display 1"))
-        } else {
-            (w!("AndroidDisplay2"), w!("Zenden Android Display 2"))
-        };
+        let instance = HSTRING::from(format!("AndroidDisplay{slot}"));
+        let description = HSTRING::from(format!("Zenden Android Display {slot}"));
         let create = SW_DEVICE_CREATE_INFO {
             cbSize: size_of::<SW_DEVICE_CREATE_INFO>() as u32,
-            pszInstanceId: instance,
+            pszInstanceId: PCWSTR(instance.as_ptr()),
             pszzHardwareIds: if package::DRIVER.is_empty() {
                 verify_vdd()?;
                 w!("MttVDD\0Root\\MttVDD\0")
             } else {
                 w!("Root\\IddSampleDriver\0")
             },
-            pszDeviceDescription: description,
+            pszDeviceDescription: PCWSTR(description.as_ptr()),
             CapabilityFlags: (SWDeviceCapabilitiesDriverRequired.0
                 | SWDeviceCapabilitiesRemovable.0) as u32,
             ..Default::default()

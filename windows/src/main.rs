@@ -27,10 +27,10 @@ mod virtual_display;
 #[cfg(windows)]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [mode, pid, slot, nonce] = args.as_slice()
+    if let [mode, pid, count, nonce] = args.as_slice()
         && mode == "--display-helper"
     {
-        let code = virtual_display::run_helper(pid, slot, nonce)
+        let code = virtual_display::run_helper(pid, count, nonce)
             .map_or_else(|error| error.code().0, |()| 0);
         std::process::exit(code);
     }

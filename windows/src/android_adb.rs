@@ -14,6 +14,7 @@ pub(crate) struct Phone {
     adb: PathBuf,
     serial: String,
     model: String,
+    authorized: bool,
 }
 
 pub(crate) struct Forward {
@@ -65,43 +66,57 @@ impl Forward {
 }
 
 impl Phone {
-    pub(crate) fn find(requested: &str) -> io::Result<Self> {
-        let adb =
-            adb_path().ok_or_else(|| io::Error::other("Falta Android Platform-Tools (ADB)."))?;
-        let devices = execute(&adb, &["devices", "-l"])?;
-        let mut rows = devices
+    fn parse(adb: &Path, devices: &str) -> Vec<Self> {
+        devices
             .lines()
             .filter_map(|line| {
-                let mut columns = line.split_whitespace();
-                let serial = columns.next()?;
-                let state = columns.next()?;
-                let model = columns
-                    .find_map(|field| field.strip_prefix("model:"))
+                let mut fields = line.split_whitespace();
+                let serial = fields.next()?;
+                let state = fields.next()?;
+                if !matches!(state, "device" | "offline" | "unauthorized")
+                    || serial.contains(':')
+                    || serial.ends_with("._adb-tls-connect._tcp")
+                {
+                    return None;
+                }
+                let model = fields
+                    .find_map(|f| f.strip_prefix("model:"))
                     .unwrap_or("Android");
-                (state == "device" || state == "unauthorized" || state == "offline")
-                    .then_some((serial, state, model))
+                Some(Self {
+                    adb: adb.to_owned(),
+                    serial: serial.to_owned(),
+                    model: model.chars().take(32).collect::<String>().replace('_', " "),
+                    authorized: state == "device",
+                })
             })
-            .filter(|(serial, _, _)| requested.is_empty() || *serial == requested);
-        let Some((serial, status, model)) = rows.next() else {
+            .collect()
+    }
+
+    pub(crate) fn list() -> io::Result<Vec<Self>> {
+        let adb =
+            adb_path().ok_or_else(|| io::Error::other("Falta Android Platform-Tools (ADB)."))?;
+        Ok(Self::parse(&adb, &execute(&adb, &["devices", "-l"])?))
+    }
+    pub(crate) fn serial(&self) -> &str {
+        &self.serial
+    }
+    pub(crate) fn authorized(&self) -> bool {
+        self.authorized
+    }
+
+    pub(crate) fn find(requested: &str) -> io::Result<Self> {
+        let mut matches = Self::list()?
+            .into_iter()
+            .filter(|phone| phone.serial == requested);
+        let phone = matches
+            .next()
+            .ok_or_else(|| io::Error::other("Dispositivo desconectado."))?;
+        if matches.next().is_some() || !phone.authorized {
             return Err(io::Error::other(
-                "No se detectó el teléfono. Revisa el cable y la depuración USB.",
-            ));
-        };
-        if let Some((second, _, _)) = rows.next() {
-            return Err(io::Error::other(format!(
-                "Elige el teléfono por su serie: {serial} o {second}."
-            )));
-        }
-        if status != "device" {
-            return Err(io::Error::other(
-                "Desbloquea el teléfono y acepta el aviso de depuración USB.",
+                "Revisa la autorización USB del dispositivo.",
             ));
         }
-        Ok(Self {
-            adb,
-            serial: serial.to_owned(),
-            model: model.chars().take(32).collect::<String>().replace('_', " "),
-        })
+        Ok(phone)
     }
 
     pub(crate) fn model(&self) -> &str {
@@ -109,11 +124,12 @@ impl Phone {
     }
 
     pub(crate) fn receiver_ready(&self) -> bool {
-        execute(
-            &self.adb,
-            &["-s", &self.serial, "shell", "-T", CHECK_RECEIVER],
-        )
-        .is_ok_and(|output| output.trim() == "ready")
+        self.authorized
+            && execute(
+                &self.adb,
+                &["-s", &self.serial, "shell", "-T", CHECK_RECEIVER],
+            )
+            .is_ok_and(|output| output.trim() == "ready")
     }
 }
 
@@ -189,4 +205,21 @@ fn execute_bytes(adb: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("ADB no pudo abrir la conexión USB."));
     }
     Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn list_same_models_by_serial_and_exclude_network_endpoints() {
+        let rows = Phone::parse(
+            Path::new("adb"),
+            "List of devices attached\na device model:Tab_S\nb device model:Tab_S\nc unauthorized\nd offline\n192.0.2.1:5555 device\nfoo._adb-tls-connect._tcp device",
+        );
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].model(), "Tab S");
+        assert_ne!(rows[0].serial(), rows[1].serial());
+        assert!(!rows[2].authorized());
+        assert!(!rows[3].authorized());
+    }
 }

@@ -3,7 +3,8 @@
 Zenden's primary purpose is to turn a phone or tablet into an additional display
 for a Windows PC. Two connected devices should provide two independent extra
 displays. With one existing monitor, that gives the user a second and third screen.
-The owner confirmed this as the primary product goal.
+The owner requested a single PC-centered graph for all attached devices,
+including groups larger than two. Device count is subject to host and driver capacity.
 
 ## What the user should be able to do
 

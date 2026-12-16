@@ -198,3 +198,9 @@ detached worktree was observed and left untouched.
 - Master Agent, primary worktree on feature/task-022-virtual-display from
   develop 332fe73 after PR #17. Windows extension, receiver UI and docs.
   No driver binaries, trust changes or new build dependencies. In review.
+
+## Device graph — TASK-023
+
+- Master Agent, primary worktree, feature/task-023-device-graph synchronized
+  to develop ff12202 after PR #18. Windows USB, UI, virtual display and docs.
+  No protocol or receiver change. In review.

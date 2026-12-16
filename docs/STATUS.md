@@ -173,3 +173,15 @@ Rust fmt, check, strict Clippy, release build and 19 tests passed (one ignored).
 Android debug APK built with JDK 21 and verified against the prior signing
 certificate. No Android unit tests were present. Physical extended playback,
 hot unplug and simultaneous independent displays remain pending.
+
+TASK-023 replaces the two-instance workflow with one graph. Testing separate
+MttVDD adapters led to an IddCx host failure. The new shared adapter produced
+three distinct 1280 × 720 capture targets alongside one physical screen.
+The helper removed its temporary C:\VirtualDisplayDriver\option.txt and directory
+on normal exit. The original display remained. Existing configuration directories
+are not overwritten. A forced helper termination may leave the file behind.
+The group is sized to authorized devices at startup (one-byte count). Its
+unused outputs remain part of the desktop until the last extension stops.
+Discovery, selection, paging and slot stability were tested with fixtures.
+Multi-phone playback, disconnect recovery and sustainable throughput remain
+unverified on physical hardware. No change to the TASK-022 APK is required.

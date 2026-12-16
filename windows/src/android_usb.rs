@@ -73,7 +73,7 @@ pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
 pub(crate) struct Target {
     port: u16,
     key: [u8; 16],
-    pub(crate) slot: u8,
+    pub(crate) slot: u32,
     session: Session,
     capabilities: u8,
 }
@@ -81,7 +81,7 @@ pub(crate) struct Target {
 impl Target {
     pub(crate) fn automatic(
         port: u16,
-        slot: u8,
+        slot: u32,
         (key, hd, capabilities): ([u8; 16], bool, u8),
     ) -> Self {
         let session = if hd { Session::Hd } else { Session::Legacy };
@@ -174,16 +174,11 @@ impl Target {
             let pair = std::str::from_utf8(pair).map_err(|_| invalid())?;
             *byte = u8::from_str_radix(pair, 16).map_err(|_| invalid())?;
         }
-        let slot = match slot {
-            "1" => 1,
-            "2" => 2,
-            _ => {
-                return Err(Error::new(
-                    E_INVALIDARG,
-                    "The Android display slot must be 1 or 2",
-                ));
-            }
-        };
+        let slot = slot
+            .parse::<u32>()
+            .ok()
+            .filter(|slot| *slot > 0)
+            .ok_or_else(|| Error::new(E_INVALIDARG, "Invalid Android display number"))?;
         Ok(Self {
             port,
             key,
