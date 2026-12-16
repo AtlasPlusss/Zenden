@@ -2,7 +2,7 @@ use crate::{codec::Settings, preview::Profile};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
@@ -108,7 +108,8 @@ impl Target {
 
     pub(crate) fn connect_wifi(self) -> Result<crate::lan::Stream> {
         let pairing = self.wifi.ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
-        let mut stream = crate::lan::Stream::connect(pairing, Duration::from_secs(4))?;
+        let mut stream = crate::lan::Stream::connect(pairing, Duration::from_secs(5))
+            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
         self.authenticate(&mut stream)?;
         Ok(stream)
     }

@@ -71,7 +71,13 @@ pub(crate) struct Stream(native_tls::TlsStream<TcpStream>);
 impl Stream {
     pub fn connect(pairing: Pairing, timeout: std::time::Duration) -> io::Result<Self> {
         let socket =
-            TcpStream::connect_timeout(&SocketAddrV4::new(pairing.address, 7802).into(), timeout)?;
+            TcpStream::connect_timeout(&SocketAddrV4::new(pairing.address, 7802).into(), timeout)
+                .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    "Android no responde por Wi-Fi. Revisa la red y vuelve a generar el código.",
+                )
+            })?;
         socket.set_read_timeout(Some(timeout))?;
         socket.set_write_timeout(Some(timeout))?;
         socket.set_nodelay(true)?;
