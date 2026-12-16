@@ -23,11 +23,47 @@ pub(crate) const SMOOTH_SETTINGS: Settings = Settings {
     ..HD_SETTINGS
 };
 
+pub(crate) const LIGHT_WIDTH: usize = 960;
+pub(crate) const LIGHT_HEIGHT: usize = 540;
+const LIGHT_SETTINGS: Settings = Settings {
+    width: LIGHT_WIDTH,
+    height: LIGHT_HEIGHT,
+    bitrate: 6_000_000,
+    ..FAST_SETTINGS
+};
+
+const FAST_SETTINGS: Settings = Settings {
+    fps: 60,
+    bitrate: 10_000_000,
+    ..HD_SETTINGS
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum VideoRate {
+    Stable,
+    Smooth,
+    Fast,
+    FastLight,
+}
+
+impl VideoRate {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Stable => Self::Smooth,
+            Self::Smooth => Self::Fast,
+            Self::Fast => Self::FastLight,
+            Self::FastLight => Self::Stable,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Session {
     Legacy,
     Hd,
     Smooth,
+    Fast,
+    FastLight,
     Phone,
     PhoneResize,
 }
@@ -58,10 +94,19 @@ impl Target {
         }
     }
 
-    pub(crate) fn smooth(mut self, requested: bool) -> Self {
-        if requested && self.capabilities & 1 != 0 {
-            self.session = Session::Smooth;
-        }
+    pub(crate) fn with_rate(mut self, rate: VideoRate) -> Self {
+        self.session = match rate {
+            VideoRate::Fast if self.capabilities & 8 != 0 => Session::Fast,
+            VideoRate::Fast | VideoRate::FastLight if self.capabilities & 16 != 0 => {
+                Session::FastLight
+            }
+            VideoRate::Fast | VideoRate::FastLight | VideoRate::Smooth
+                if self.capabilities & 1 != 0 =>
+            {
+                Session::Smooth
+            }
+            _ => self.session,
+        };
         self
     }
 
@@ -88,6 +133,8 @@ impl Target {
         match self.session {
             Session::Hd => Some(HD_SETTINGS),
             Session::Smooth => Some(SMOOTH_SETTINGS),
+            Session::Fast => Some(FAST_SETTINGS),
+            Session::FastLight => Some(LIGHT_SETTINGS),
             Session::Legacy | Session::Phone | Session::PhoneResize => None,
         }
     }
@@ -159,6 +206,8 @@ impl Target {
             Session::Legacy => (b"ZDA1", b"receiver", b"sender"),
             Session::Hd => (b"ZDA2", b"receiver-hd", b"sender-hd"),
             Session::Smooth => (b"ZDA3", b"receiver-smooth", b"sender-smooth"),
+            Session::Fast => (b"ZDA6", b"receiver-fast", b"sender-fast"),
+            Session::FastLight => (b"ZDA7", b"receiver-fast-light", b"sender-fast-light"),
             Session::Phone => (b"ZDA4", b"receiver-phone", b"sender-phone"),
             Session::PhoneResize => (b"ZDA5", b"receiver-phone-resize", b"sender-phone-resize"),
         };
@@ -210,5 +259,30 @@ impl Target {
             .ok()?
         };
         Ok(proof)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_profile_falls_back_to_the_receivers_supported_rate() {
+        for (capabilities, expected) in [(9, 60), (1, 30), (0, 15)] {
+            let target = Target::automatic(7801, 1, ([0; 16], true, capabilities));
+            assert_eq!(
+                target
+                    .with_rate(VideoRate::Fast)
+                    .video_settings()
+                    .unwrap()
+                    .fps,
+                expected
+            );
+        }
+        let light = Target::automatic(7801, 1, ([0; 16], true, 17));
+        let chosen = light.with_rate(VideoRate::Fast).video_settings().unwrap();
+        assert_eq!((chosen.width, chosen.fps), (LIGHT_WIDTH, 60));
+        let legacy = Target::automatic(7801, 1, ([0; 16], false, 0));
+        assert!(legacy.with_rate(VideoRate::Fast).video_settings().is_none());
     }
 }

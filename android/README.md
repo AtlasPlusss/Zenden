@@ -34,8 +34,11 @@ for the driver setup on the test target.
 Each workspace currently handles one device. To run a second device, open
 another instance and set the display number to 2 in **Ajustes**. With multiple
 phones connected, enter the desired USB serial in **Ajustes** for each instance.
-The current apps offer 720p at up to 30 fps under **Ajustes**, with a 15 fps
-profile, capture cursor setting and live USB sender diagnostics.
+The current apps offer 720p at 15, 30 or 60 fps and a lighter 540p at 60 fps
+under **Ajustes**. The default is 720p at 30 fps. Tap the profile button to cycle modes. The
+60 fps option requires a compatible AVC decoder, and the app falls back to a
+supported profile when needed. The displayed USB rate and drop count measure
+the Windows sender. The same panel includes the capture cursor setting.
 
 ### See the phone screen in Windows
 

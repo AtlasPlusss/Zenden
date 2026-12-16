@@ -1,6 +1,7 @@
 package com.zenden.receiver
 
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.util.Log
 import android.view.Surface
@@ -30,6 +31,20 @@ internal class ReceiverSession(
     private var connection: Socket? = null
     @Volatile private var stopped = false
 
+    private val hdFastDecoder by lazy { findFastDecoder(AndroidUsbProtocol.HD_WIDTH, AndroidUsbProtocol.HD_HEIGHT) }
+    private val lightFastDecoder by lazy { findFastDecoder(AndroidUsbProtocol.LIGHT_WIDTH, AndroidUsbProtocol.LIGHT_HEIGHT) }
+
+    private fun findFastDecoder(width: Int, height: Int): String? {
+        val mime = MediaFormat.MIMETYPE_VIDEO_AVC
+        return MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { codec ->
+            !codec.isEncoder && codec.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+                runCatching {
+                    codec.getCapabilitiesForType(mime).videoCapabilities
+                        ?.areSizeAndRateSupported(width, height, 60.0) == true
+                }.getOrDefault(false)
+        }?.name
+    }
+
     fun start() {
         Thread({ run() }, "zenden-avc-receiver").start()
     }
@@ -54,7 +69,11 @@ internal class ReceiverSession(
                     server.reuseAddress = true
                     server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
                 }
-                pairing = pairingCache?.let(UsbPairing::open)
+                pairing = pairingCache?.let {
+                    val hd = if (hdFastDecoder != null) 8 else 0
+                    val light = if (lightFastDecoder != null) 16 else 0
+                    UsbPairing.open(it, capability = (1 or hd or light).toByte())
+                }
                 if (pairing != null) server.soTimeout = 200
                 report(if (live) "En espera de Windows por USB" else "En espera en el puerto $port")
                 while (!stopped) {
@@ -70,8 +89,11 @@ internal class ReceiverSession(
                             if (live && key == null) throw IOException("USB session is not paired")
                             val rendered = decode(socket, key) { pairing?.consume() }
                             report(if (live) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
-                        } catch (_: IOException) {
-                            if (!stopped) report("El emisor se desconectó o la secuencia no es válida. En espera.")
+                        } catch (error: IOException) {
+                            if (!stopped) {
+                                Log.d(TAG, "USB session ended: ${error.message}")
+                                report("El emisor se desconectó o la secuencia no es válida. En espera.")
+                            }
                         } catch (error: RuntimeException) {
                             if (!stopped) {
                                 Log.w(TAG, "Decoder session failed", error)
@@ -103,10 +125,12 @@ internal class ReceiverSession(
             mode
         }
         val hd = mode != AndroidUsbProtocol.Mode.LEGACY
-        val width = if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
-        val height = if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
+        val light = mode == AndroidUsbProtocol.Mode.FAST_LIGHT
+        val width = if (light) AndroidUsbProtocol.LIGHT_WIDTH else if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
+        val height = if (light) AndroidUsbProtocol.LIGHT_HEIGHT else if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
         val frameMicros = when (mode) {
             AndroidUsbProtocol.Mode.SMOOTH -> 1_000_000L / 30
+            AndroidUsbProtocol.Mode.FAST, AndroidUsbProtocol.Mode.FAST_LIGHT -> 1_000_000L / 60
             AndroidUsbProtocol.Mode.HD -> AndroidUsbProtocol.HD_FRAME_MICROS
             else -> SyntheticProtocol.FRAME_MICROS
         }
@@ -124,8 +148,16 @@ internal class ReceiverSession(
         format.setByteBuffer("csd-1", ByteBuffer.wrap(first.pps))
         if (usbKey != null) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
 
-        val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val decoder = if (mode.isFast) {
+            val name = (if (light) lightFastDecoder else hdFastDecoder)
+                ?: throw IOException("The device cannot decode the negotiated 60 fps profile")
+            MediaCodec.createByCodecName(name)
+        } else {
+            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        }
         var rendered = 0
+        var rateStart = 0L
+        var rateFrames = 0
         val info = MediaCodec.BufferInfo()
         try {
             decoder.configure(format, surface, null, 0)
@@ -146,6 +178,17 @@ internal class ReceiverSession(
                             if (usbKey == null) report("Reproduciendo: $rendered / ${SyntheticProtocol.FRAMES}")
                             else if (rendered == 1) {
                                 report("Mostrando la pantalla de Windows")
+                            }
+                            if (mode.isFast) {
+                                val now = System.nanoTime()
+                                if (rateStart == 0L) rateStart = now
+                                rateFrames++
+                                val elapsed = now - rateStart
+                                if (elapsed >= 2_000_000_000L) {
+                                    Log.d(TAG, "USB 60 profile: ${rateFrames * 1_000_000_000L / elapsed} fps submitted to surface")
+                                    rateStart = now
+                                    rateFrames = 0
+                                }
                             }
                         }
                         if (eos) return true
@@ -181,7 +224,7 @@ internal class ReceiverSession(
                     queue(buffer, size, sequence)
                     sequence++
                 }
-                drain(10_000)
+                drain(if (mode.isFast) 3_000 else 10_000)
             }
             if (usbKey == null && input.read() != -1) throw IOException("Trailing data after the final diagnostic frame")
             queue(buffer, 0, sequence, MediaCodec.BUFFER_FLAG_END_OF_STREAM)

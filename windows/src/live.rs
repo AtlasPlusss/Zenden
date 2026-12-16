@@ -1,4 +1,6 @@
-use crate::android_usb::{self, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, SMOOTH_SETTINGS};
+use crate::android_usb::{
+    self, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, LIGHT_HEIGHT, LIGHT_WIDTH, SMOOTH_SETTINGS,
+};
 use crate::codec::{Codec, Settings, StreamEncoder, convert_bgra, failure};
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
@@ -50,16 +52,26 @@ impl Worker {
             move |mailbox| {
                 let stream = BufWriter::with_capacity(128 * 1024, target.connect()?);
                 let heartbeat = Some(Duration::from_millis(750));
-                if let Some(settings) = target.video_settings() {
-                    encode_pipe::<HD_WIDTH, HD_HEIGHT>(
+                match target.video_settings() {
+                    Some(settings) if settings.width == LIGHT_WIDTH => {
+                        encode_pipe::<LIGHT_WIDTH, LIGHT_HEIGHT>(
+                            mailbox,
+                            stream,
+                            settings,
+                            HD_MAX_FRAME,
+                            heartbeat,
+                        )
+                    }
+                    Some(settings) => encode_pipe::<HD_WIDTH, HD_HEIGHT>(
                         mailbox,
                         stream,
                         settings,
                         HD_MAX_FRAME,
                         heartbeat,
-                    )
-                } else {
-                    encode_pipe::<WIDTH, HEIGHT>(mailbox, stream, SETTINGS, MAX_FRAME, heartbeat)
+                    ),
+                    None => encode_pipe::<WIDTH, HEIGHT>(
+                        mailbox, stream, SETTINGS, MAX_FRAME, heartbeat,
+                    ),
                 }
             },
             None,
@@ -139,19 +151,12 @@ impl Worker {
     }
 
     pub(crate) fn offer(&self, frame: Frame) -> Result<()> {
-        let mut queue = self
-            .mailbox
-            .0
-            .lock()
-            .map_err(|_| failure("Codec queue failed"))?;
-        if let Some(error) = queue.error.take() {
-            return Err(error);
-        }
-        if queue.input.replace(frame).is_some() {
-            queue.replaced += 1;
-        }
-        self.mailbox.1.notify_one();
-        Ok(())
+        offer_frame(&self.mailbox, frame)
+    }
+
+    pub(crate) fn frame_sink(&self) -> crate::capture::FrameSink {
+        let mailbox = Arc::clone(&self.mailbox);
+        Box::new(move |frame| offer_frame(&mailbox, frame))
     }
 
     pub(crate) fn sent_frames(&self) -> Result<u64> {
@@ -372,6 +377,24 @@ fn decode_phone(
             }
         }
     }
+}
+
+fn offer_frame(mailbox: &Mailbox, frame: Frame) -> Result<()> {
+    let mut queue = mailbox
+        .0
+        .lock()
+        .map_err(|_| failure("Codec queue failed"))?;
+    if let Some(error) = queue.error.take() {
+        return Err(error);
+    }
+    if queue.stopped {
+        return Ok(());
+    }
+    if queue.input.replace(frame).is_some() {
+        queue.replaced += 1;
+    }
+    mailbox.1.notify_one();
+    Ok(())
 }
 
 fn next_input(mailbox: &Mailbox, timeout: Option<Duration>) -> Result<Input> {

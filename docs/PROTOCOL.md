@@ -114,6 +114,14 @@ fresh H.264 configuration and a key frame. Dimensions are multiples of 16 within
 160–1280 per side, with a short side of at most 720 pixels. The same USB socket
 and Android capture consent cover the entire session.
 
+Bit 3 advertises 720p AVC decoding at 60 nominal fps. ZDA6 authenticates with
+receiver-fast and sender-fast, retaining the ZDP1 envelope and 512 KiB unit
+limit. The encoder targets 10 Mb/s. Bit 4 advertises a lighter 960 × 540
+60 fps profile at 6 Mb/s. ZDA7 authenticates it with receiver-fast-light and
+sender-fast-light. When the requested fast profile is unavailable, the host
+selects a supported lighter or lower-rate profile. The older handshakes
+remain available.
+
 The first access unit contains the decoder configuration. A header with payload
 length zero and the next expected sequence is an idle heartbeat. It consumes no
 sequence number and lets both sides detect a disconnected sender during a static

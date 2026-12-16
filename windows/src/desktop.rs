@@ -97,7 +97,7 @@ struct UsbSetup {
     share_menu: bool,
     viewing_phone: bool,
     source_kind: sources::Kind,
-    smooth: bool,
+    video_rate: android_usb::VideoRate,
     show_stats: bool,
     stats_sample: Option<(Instant, u64)>,
     settings: bool,
@@ -272,7 +272,7 @@ impl UsbSetup {
             share_menu: false,
             viewing_phone: false,
             source_kind: sources::Kind::Display,
-            smooth: true,
+            video_rate: android_usb::VideoRate::Smooth,
             show_stats: false,
             stats_sample: None,
             settings: false,
@@ -401,7 +401,7 @@ impl Window {
             if matches!(command, VIDEO_PROFILE | VIDEO_STATS | VIDEO_CURSOR) {
                 if setup.settings {
                     if command == VIDEO_PROFILE {
-                        setup.smooth = !setup.smooth;
+                        setup.video_rate = setup.video_rate.next();
                     } else if command == VIDEO_STATS {
                         setup.show_stats = !setup.show_stats;
                     } else {
@@ -481,7 +481,7 @@ impl Window {
             } else {
                 sources::Kind::Display
             };
-            let smooth = setup.smooth;
+            let video_rate = setup.video_rate;
             let viewing_phone = setup.viewing_phone;
             let serial = window_text(setup.controls[1]);
             let slot = match window_text(setup.controls[3]).trim() {
@@ -516,7 +516,7 @@ impl Window {
                         let target = if viewing_phone {
                             target.phone()?
                         } else {
-                            target.smooth(smooth)
+                            target.with_rate(video_rate)
                         };
                         Ok((forward, target))
                     })();
@@ -588,6 +588,9 @@ impl Window {
         } else {
             Worker::start()?
         };
+        if profile.interval < Duration::from_millis(20) {
+            capture.set_frame_sink(codec.frame_sink())?;
+        }
         self.state = State::Active {
             capture,
             codec,
@@ -952,10 +955,11 @@ impl Window {
                 "Android → PC · USB"
             } else if let Some(android) = self.android.as_ref() {
                 if let Some(settings) = android.target.video_settings() {
-                    if settings.fps == 30 {
-                        "720p · hasta 30 FPS"
-                    } else {
-                        "720p · hasta 15 FPS"
+                    match (settings.height, settings.fps) {
+                        (540, 60) => "540p · hasta 60 FPS",
+                        (_, 60) => "720p · hasta 60 FPS",
+                        (_, 30) => "720p · hasta 30 FPS",
+                        _ => "720p · hasta 15 FPS",
                     }
                 } else {
                     "USB · 448 × 256"
@@ -999,10 +1003,11 @@ impl Window {
                 );
                 let _ = SetWindowTextW(
                     setup.profile,
-                    if setup.smooth {
-                        w!("Fluidez: hasta 30 FPS")
-                    } else {
-                        w!("Estabilidad: hasta 15 FPS")
+                    match setup.video_rate {
+                        android_usb::VideoRate::Fast => w!("720p · hasta 60 FPS"),
+                        android_usb::VideoRate::FastLight => w!("540p · hasta 60 FPS"),
+                        android_usb::VideoRate::Smooth => w!("Fluidez: hasta 30 FPS"),
+                        android_usb::VideoRate::Stable => w!("Estabilidad: hasta 15 FPS"),
                     },
                 );
                 let _ = SetWindowTextW(
