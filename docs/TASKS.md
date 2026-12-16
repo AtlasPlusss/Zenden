@@ -216,6 +216,13 @@ emulator receiver is a parallel interoperability diagnostic.
 - P1, IN_REVIEW. Master Agent, fix/task-028-wifi-keystore from develop 8d93f0a.
 - Accept a physical Android upgrade, discovery, approval and forward playback.
 
+## TASK-029 — Recover after stopping Wi-Fi video
+
+- P1, IN_REVIEW. Master Agent, fix/task-029-wifi-recovery based on TASK-028.
+- Allow successive receiver sessions, release blocked Wi-Fi sockets on Stop,
+  clear stale credentials on link setup failure, and keep discovery independent
+  of the USB/Wi-Fi switch.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

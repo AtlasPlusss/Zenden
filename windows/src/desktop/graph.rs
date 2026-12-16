@@ -266,6 +266,19 @@ impl Graph {
         }
     }
 
+    pub fn forget_wifi(&mut self, slot: u32) {
+        if let Some(device) = self.devices.iter_mut().find(|d| d.slot == slot)
+            && let Some(address) = device
+                .serial
+                .strip_prefix("wifi:")
+                .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+        {
+            self.wifi.retain(|p| p.address != address);
+            device.authorized = false;
+            device.ready = false;
+        }
+    }
+
     pub fn pairing(&self, serial: &str) -> Option<crate::lan::Pairing> {
         let address = serial
             .strip_prefix("wifi:")?
@@ -429,6 +442,7 @@ impl Graph {
     pub fn poll(&mut self, scan: bool) -> Option<String> {
         let mut changed = false;
         let mut failure = None;
+        let mut lost_pairings = Vec::new();
         self.streams.retain(|&slot, stream| {
             let prior = (stream.live, stream.height, stream.touch);
             let result = stream.poll().and_then(|active| {
@@ -441,6 +455,12 @@ impl Graph {
             if matches!(result, Ok(true)) {
                 return true;
             }
+            if result
+                .as_ref()
+                .is_err_and(|e| e.code() == android_usb::WIFI_PAIRING_LOST)
+            {
+                lost_pairings.push(slot);
+            }
             if self.selected == Some(slot) {
                 failure = Some(
                     result
@@ -451,6 +471,9 @@ impl Graph {
             changed = true;
             false
         });
+        for slot in lost_pairings {
+            self.forget_wifi(slot);
+        }
         if scan {
             if let Some(rx) = &self.discovery {
                 let result = match rx.try_recv() {
@@ -531,7 +554,7 @@ mod tests {
         assert_eq!(new[1].serial, "3");
     }
     #[test]
-    fn selecting_and_paging_in_one_window() -> Result<()> {
+    fn selecting_paging_and_recovering_in_one_window() -> Result<()> {
         let _apartment = Apartment::initialize()?;
         let mut window = create_window(true)?;
         let mut setup = UsbSetup::create(window.hwnd)?;
@@ -557,6 +580,7 @@ mod tests {
         assert_eq!(window_text(setup.nodes[1]), "7 · Tablet");
         window.command(PREV)?;
         assert!(window.usb_setup.as_ref().unwrap().graph.selected.is_none());
+        exercise_wifi_preview_stop(&mut window)?;
         // The hidden fixture owns its window and has no active capture or USB session.
         unsafe { DestroyWindow(window.hwnd)? };
         Ok(())
@@ -595,6 +619,39 @@ mod tests {
         assert_eq!(graph.visible()[0].serial, "1");
         assert_eq!(graph.selected, None);
         assert_eq!(DISCOVERY_INTERVAL, Duration::from_secs(10));
+    }
+
+    fn exercise_wifi_preview_stop(window: &mut Window) -> Result<()> {
+        let setup = window.usb_setup.as_mut().unwrap();
+        setup.graph.devices = reconcile(&[], vec![device(1)]);
+        setup.graph.toggle_transport();
+        setup.graph.add_wifi(crate::lan::Pairing {
+            address: "192.168.1.5".parse().unwrap(),
+            pin: [1; 32],
+            key: [2; 16],
+        })?;
+        setup.viewing_phone = true;
+        setup.forward = Some(crate::lan::Link::Wifi);
+        let (_sender, receiver) = mpsc::channel();
+        setup.wifi_discovery = Some(receiver);
+        window.command(STOP)?;
+        let stopped = window.usb_setup.as_ref().unwrap();
+        assert!(stopped.forward.is_none());
+        let selected = stopped.graph.selected_device().unwrap();
+        assert!(!selected.ready);
+        assert!(stopped.graph.pairing(&selected.serial).is_none());
+        assert!(
+            unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(stopped.transport)
+            }
+            .as_bool()
+        );
+        window.command(WIFI)?;
+        let usb = window.usb_setup.as_ref().unwrap();
+        assert!(!usb.graph.wifi_mode);
+        assert!(usb.wifi_discovery.is_none());
+        assert_eq!(usb.graph.visible()[0].serial, "1");
+        Ok(())
     }
 
     #[test]

@@ -230,3 +230,9 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, fix/task-028-wifi-keystore from develop
   8d93f0a. Android TLS identity authorizations and physical-device validation.
+
+## Wi-Fi session recovery — TASK-029
+
+- Master Agent, primary worktree, fix/task-029-wifi-recovery from TASK-028.
+  Windows connection lifecycle and Android receiver reuse. Tested physical
+  PC-to-Android Wi-Fi and USB, with no Windows display topology change.

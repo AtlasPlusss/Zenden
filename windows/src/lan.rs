@@ -1,5 +1,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pairing {
@@ -18,7 +20,6 @@ pub(crate) struct WifiDevice {
 }
 
 pub(crate) enum WifiEvent {
-    Devices(io::Result<Vec<WifiDevice>>),
     Compare(String),
     Paired(io::Result<Pairing>),
 }
@@ -88,10 +89,7 @@ pub(crate) fn request(address: Ipv4Addr, compare: impl FnOnce(String)) -> io::Re
     stream.write_all(b"ZPW1")?;
     stream.write_all(&nonce)?;
     stream.flush()?;
-    stream
-        .0
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(35)))?;
+    stream.0.get_mut().read_timeout = Duration::from_secs(35);
     let mut response = [0; 1];
     stream.read_exact(&mut response)?;
     if response != [1] {
@@ -137,6 +135,9 @@ pub(crate) enum Link {
     Wifi,
 }
 impl Link {
+    pub fn is_wifi(&self) -> bool {
+        matches!(self, Self::Wifi)
+    }
     pub fn target(
         &self,
         slot: u32,
@@ -157,8 +158,86 @@ impl Link {
     }
 }
 
-pub(crate) struct Stream(native_tls::TlsStream<TcpStream>);
+pub(crate) struct SocketCancellation(Arc<AtomicBool>);
+
+impl SocketCancellation {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) struct CancellableSocket {
+    socket: TcpStream,
+    cancelled: Arc<AtomicBool>,
+    read_timeout: std::time::Duration,
+    write_timeout: std::time::Duration,
+}
+
+impl CancellableSocket {
+    pub fn new(socket: TcpStream, timeout: std::time::Duration) -> io::Result<Self> {
+        // Winsock shutdown need not release an already blocked read. Keep each
+        // syscall bounded while preserving the overall timeout for TLS I/O.
+        let poll = std::time::Duration::from_millis(250).min(timeout);
+        socket.set_read_timeout(Some(poll))?;
+        socket.set_write_timeout(Some(poll))?;
+        Ok(Self {
+            socket,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            read_timeout: timeout,
+            write_timeout: timeout,
+        })
+    }
+
+    pub fn cancellation(&self) -> SocketCancellation {
+        SocketCancellation(Arc::clone(&self.cancelled))
+    }
+
+    fn io<T>(
+        &self,
+        timeout: std::time::Duration,
+        mut operation: impl FnMut(&TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "Wi-Fi video stopped",
+                ));
+            }
+            match operation(&self.socket) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) && std::time::Instant::now() < deadline => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Read for CancellableSocket {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.io(self.read_timeout, |mut socket| socket.read(bytes))
+    }
+}
+
+impl Write for CancellableSocket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.io(self.write_timeout, |mut socket| socket.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&self.socket).flush()
+    }
+}
+
+pub(crate) struct Stream(native_tls::TlsStream<CancellableSocket>);
 impl Stream {
+    pub fn cancellation(&self) -> SocketCancellation {
+        self.0.get_ref().cancellation()
+    }
     pub fn connect(pairing: Pairing, timeout: std::time::Duration) -> io::Result<Self> {
         let (stream, pin) = Self::open(pairing.address, timeout)?;
         if pin != pairing.pin {
@@ -181,12 +260,11 @@ impl Stream {
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
-                    "Android no responde por Wi-Fi. Revisa la red y vuelve a generar el código.",
+                    "Android no responde por Wi-Fi. Abre Wi-Fi local en Android y vuelve a vincular.",
                 )
             })?;
-        socket.set_read_timeout(Some(timeout))?;
-        socket.set_write_timeout(Some(timeout))?;
         socket.set_nodelay(true)?;
+        let socket = CancellableSocket::new(socket, timeout)?;
         let fail = |_| io::Error::other("No se pudo establecer TLS con Android.");
         // The caller verifies the leaf pin or obtains interactive approval before any secret or video.
         let tls = native_tls::TlsConnector::builder()

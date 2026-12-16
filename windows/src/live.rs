@@ -27,6 +27,7 @@ struct Queue {
     sent: u64,
     generation: u64,
     stopped: bool,
+    wifi_cancel: Option<crate::lan::SocketCancellation>,
     error: Option<Error>,
 }
 
@@ -60,13 +61,23 @@ impl Worker {
                     let settings = target
                         .video_settings()
                         .ok_or_else(|| failure("Missing Wi-Fi profile"))?;
+                    let stream = target.connect_wifi()?;
+                    if !register_wifi_cancellation(mailbox, &stream)? {
+                        return Ok(());
+                    }
                     return encode_pipe::<HD_WIDTH, HD_HEIGHT>(
                         mailbox,
-                        BufWriter::with_capacity(128 * 1024, target.connect_wifi()?),
+                        BufWriter::with_capacity(128 * 1024, stream),
                         settings,
                         HD_MAX_FRAME,
                         Some(Duration::from_millis(750)),
-                    );
+                    )
+                    .map_err(|error| {
+                        wifi_stream_error(
+                            error,
+                            "Se interrumpió el vídeo por Wi-Fi. Puedes iniciar otra transmisión.",
+                        )
+                    });
                 }
                 let stream = target.connect()?;
                 if target.interactive()
@@ -129,7 +140,13 @@ impl Worker {
                     decode_phone(mailbox, stream, header, resizes)
                 }
                 if target.is_wifi() {
-                    receive(mailbox, target.connect_wifi()?, true)
+                    let stream = target.connect_wifi()?;
+                    if !register_wifi_cancellation(mailbox, &stream)? {
+                        return Ok(());
+                    }
+                    receive(mailbox, stream, true).map_err(|error| {
+                        wifi_stream_error(error, "El teléfono dejó de compartir por Wi-Fi.")
+                    })
                 } else {
                     receive(mailbox, target.connect()?, target.phone_resizes())
                 }
@@ -175,12 +192,16 @@ impl Worker {
         let thread = match thread::Builder::new()
             .name("zenden-codec".into())
             .spawn(move || {
-                if let Err(error) = encode(&worker)
-                    && let Ok(mut queue) = worker.0.lock()
-                {
-                    queue.input = None;
-                    queue.output = None;
-                    queue.error = Some(error);
+                let result = encode(&worker);
+                if let Ok(mut queue) = worker.0.lock() {
+                    queue.wifi_cancel = None;
+                    if let Err(error) = result
+                        && !queue.stopped
+                    {
+                        queue.input = None;
+                        queue.output = None;
+                        queue.error = Some(error);
+                    }
                 }
             }) {
             Ok(thread) => thread,
@@ -259,6 +280,9 @@ impl Worker {
     fn cancel(&mut self) {
         if let Ok(mut queue) = self.mailbox.0.lock() {
             queue.stopped = true;
+            if let Some(cancellation) = queue.wifi_cancel.take() {
+                cancellation.cancel();
+            }
             queue.input = None;
             queue.output = None;
         }
@@ -279,6 +303,26 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+fn register_wifi_cancellation(mailbox: &Mailbox, stream: &crate::lan::Stream) -> Result<bool> {
+    let mut queue = mailbox
+        .0
+        .lock()
+        .map_err(|_| failure("Codec queue failed"))?;
+    if queue.stopped {
+        return Ok(false);
+    }
+    queue.wifi_cancel = Some(stream.cancellation());
+    Ok(true)
+}
+
+fn wifi_stream_error(error: Error, hint: &'static str) -> Error {
+    if error.code().0 as u32 == 0x8000ffff || (error.code().0 as u32 >> 16) == 0x8007 {
+        failure(hint)
+    } else {
+        error
     }
 }
 
@@ -678,6 +722,42 @@ fn to_bgra(nv12: &[u8]) -> Image {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn stopping_wifi_worker_unblocks_a_pending_read() -> Result<()> {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let _peer = TcpStream::connect(listener.local_addr()?)?;
+        let (socket, _) = listener.accept()?;
+        let mut socket = crate::lan::CancellableSocket::new(socket, Duration::from_secs(5))?;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let worker = Worker::spawn(
+            move |mailbox| {
+                mailbox.0.lock().unwrap().wifi_cancel = Some(socket.cancellation());
+                ready_tx.send(()).unwrap();
+                let mut byte = [0];
+                assert_eq!(
+                    socket.read(&mut byte).unwrap_err().kind(),
+                    std::io::ErrorKind::ConnectionAborted
+                );
+                Ok(())
+            },
+            None,
+        )?;
+        ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let thread = worker.stop().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !thread.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "blocked Wi-Fi read survived stop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        thread.join().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn live_resize_and_control_use_one_connection() -> Result<()> {

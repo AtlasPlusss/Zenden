@@ -17,7 +17,11 @@ select **Wi-Fi**. Nodes update automatically every ten seconds. Select the Andro
 node and choose **Enviar solicitud**. Compare the numbers shown on both screens
 and choose **Vincular** in Android. Then choose **Confirmar coincidencia** in
 Windows and pick the screen action in the PC map.
-The pairing window expires after two minutes and the approval is for one session.
+The discovery window expires after two minutes. For PC-to-Android video, you
+can start another stream from the PC within two minutes of stopping it. On
+Android, double-tap the video and choose **Salir de la transmisión** to stop
+only the current stream. Switching to USB or choosing **Desconectar** closes
+the Wi-Fi receiver. Sharing the Android screen again requires Android consent.
 
 Wi-Fi uses a local IPv4 connection. Network isolation on guest Wi-Fi can prevent
 connection. The initial Wi-Fi profile is 720p at up to 30 fps from Windows.

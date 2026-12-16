@@ -219,7 +219,14 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         controls.addView(resolution, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         menu.addView(controls)
         menu.addView(button("Volver al vídeo") { setMenu(false) })
-        menu.addView(button("Salir de la transmisión") { stopSession("Transmisión detenida.") })
+        menu.addView(button("Salir de la transmisión") {
+            if (receivingWifi) {
+                setMenu(false)
+                session?.endVideo()
+            } else {
+                stopSession("Transmisión detenida.")
+            }
+        })
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val safe = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -330,6 +337,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private var pendingMode: Mode? = null
+    private var receivingWifi = false
 
     private fun switchMode(mode: Mode) {
         listenOnOpen = false
@@ -385,6 +393,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         if (wifi != null) { pairing.text = ""; pairing.visibility = View.GONE }
                         val wasStopping = stopping
                         session = null
+                        receivingWifi = false
                         stopping = false
                         pairing.text = ""
                         pairing.visibility = View.GONE
@@ -400,6 +409,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             },
         )
         session = next
+        receivingWifi = wifi != null
+        if (receivingWifi) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateButtons()
         next.start()
     }
@@ -429,7 +440,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                 showedGestureHint = true
             }
         } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!receivingWifi || !foreground) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller?.show(WindowInsets.Type.systemBars())
         }
     }

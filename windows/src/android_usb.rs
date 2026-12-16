@@ -2,11 +2,14 @@ use crate::{codec::Settings, preview::Profile};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
-use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
 use windows::core::{Error, Result};
+
+pub(crate) const WIFI_PAIRING_LOST: windows::core::HRESULT =
+    windows::core::HRESULT(0x8004_2601u32 as i32);
 
 pub(crate) const HD_WIDTH: usize = 1280;
 pub(crate) const HD_HEIGHT: usize = 720;
@@ -109,8 +112,13 @@ impl Target {
     pub(crate) fn connect_wifi(self) -> Result<crate::lan::Stream> {
         let pairing = self.wifi.ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
         let mut stream = crate::lan::Stream::connect(pairing, Duration::from_secs(5))
-            .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
-        self.authenticate(&mut stream)?;
+            .map_err(|error| Error::new(WIFI_PAIRING_LOST, error.to_string()))?;
+        self.authenticate(&mut stream).map_err(|_| {
+            Error::new(
+                WIFI_PAIRING_LOST,
+                "Android cerró o renovó el vínculo Wi-Fi. Abre Wi-Fi local y vuelve a vincular.",
+            )
+        })?;
         Ok(stream)
     }
     pub(crate) fn with_rate(mut self, rate: VideoRate) -> Self {

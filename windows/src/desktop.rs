@@ -92,6 +92,7 @@ struct UsbSetup {
     pairing: [HWND; 2],
     next_wifi_scan: Option<Instant>,
     wifi_task: Option<mpsc::Receiver<crate::lan::WifiEvent>>,
+    wifi_discovery: Option<mpsc::Receiver<std::io::Result<Vec<crate::lan::WifiDevice>>>>,
     wifi_confirmation: Option<crate::lan::Pairing>,
     picker: [HWND; 3],
     nodes: [HWND; PAGE],
@@ -135,9 +136,9 @@ impl UsbSetup {
         std::thread::Builder::new()
             .name("zenden-wifi-discovery".into())
             .spawn(move || {
-                let _ = tx.send(crate::lan::WifiEvent::Devices(crate::lan::discover()));
+                let _ = tx.send(crate::lan::discover());
             })?;
-        self.wifi_task = Some(rx);
+        self.wifi_discovery = Some(rx);
         Ok(())
     }
 
@@ -240,6 +241,7 @@ impl UsbSetup {
             )?,
             next_wifi_scan: None,
             wifi_task: None,
+            wifi_discovery: None,
             wifi_confirmation: None,
             pairing: [
                 child(
@@ -509,6 +511,7 @@ impl Window {
                     && setup.wifi_task.is_none()
                 {
                     setup.graph.toggle_transport();
+                    setup.wifi_discovery = None;
                     setup.share_menu = false;
                     setup.wifi_confirmation = None;
                     setup.next_wifi_scan = None;
@@ -825,28 +828,35 @@ impl Window {
             && setup.wifi_confirmation.is_none()
             && setup.pending.is_none()
             && setup.forward.is_none()
+            && setup.wifi_discovery.is_none()
             && setup.next_wifi_scan.is_none_or(|due| Instant::now() >= due)
         {
             setup.scan_wifi()?;
         }
         if let Some(setup) = self.usb_setup.as_mut()
+            && let Some(discovery) = setup.wifi_discovery.as_ref()
+        {
+            match discovery.try_recv() {
+                Ok(result) => {
+                    setup.wifi_discovery = None;
+                    if let Ok(devices) = result
+                        && setup.graph.wifi_mode
+                        && setup.wifi_task.is_none()
+                        && setup.wifi_confirmation.is_none()
+                        && setup.graph.update_wifi(devices)
+                    {
+                        let status = setup.graph.status();
+                        self.controls(&status);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => setup.wifi_discovery = None,
+                Err(TryRecvError::Empty) => (),
+            }
+        }
+        if let Some(setup) = self.usb_setup.as_mut()
             && let Some(task) = setup.wifi_task.as_ref()
         {
             let status = match task.try_recv() {
-                Ok(crate::lan::WifiEvent::Devices(result)) => {
-                    setup.wifi_task = None;
-                    match result {
-                        Ok(devices) if setup.graph.wifi_mode => {
-                            if setup.graph.update_wifi(devices) {
-                                setup.graph.status()
-                            } else {
-                                String::new()
-                            }
-                        }
-                        Ok(_) => String::new(),
-                        Err(error) => format!("No se pudo buscar por Wi-Fi. {error}"),
-                    }
-                }
                 Ok(crate::lan::WifiEvent::Compare(code)) => {
                     unsafe {
                         SetWindowTextW(setup.pairing[1], &HSTRING::from(code))?;
@@ -1175,8 +1185,18 @@ impl Window {
             let _ = unsafe { SetWindowTextW(self.send, w!("Add Android display")) };
         }
         if let Some(setup) = self.usb_setup.as_mut() {
+            if setup.viewing_phone
+                && setup
+                    .forward
+                    .as_ref()
+                    .is_some_and(crate::lan::Link::is_wifi)
+                && let Some(slot) = setup.graph.selected
+            {
+                setup.graph.forget_wifi(slot);
+            }
             setup.pending = None;
             setup.forward = None;
+            setup.next_wifi_scan = None;
             setup.sources = None;
             setup.share_menu = false;
             setup.viewing_phone = false;

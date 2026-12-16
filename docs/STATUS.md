@@ -221,3 +221,13 @@ for the hashed TLS transcript and SHA-256 for certificate signing. Upgrading the
 APK in place resolved discovery, TLS, confirmation, and forward playback. A
 Windows probe using the app transport sent 45 synthetic 720p AVC frames and
 Android reported rendering Windows video. The display topology was untouched.
+
+TASK-029 verified with the Samsung SM-A366E and a Windows transport probe that
+one Wi-Fi approval supports three consecutive 720p streams. The second was
+cut mid-record and the third rendered video. Switching the phone from Wi-Fi to
+USB then played a fourth stream. Exiting through the Android double-tap menu
+also closed the current video socket and a new stream used the same approval.
+A Windows window fixture verifies that stopping a Wi-Fi preview clears its
+selection credentials and restores the USB switch during discovery. A loopback
+test verifies that cancellation releases a blocked Windows Wi-Fi read.
+Physical reverse playback and virtual-display teardown were not exercised.
