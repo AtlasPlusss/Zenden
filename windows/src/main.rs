@@ -11,6 +11,8 @@ mod codec;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod lan;
+#[cfg(windows)]
 mod live;
 #[cfg(windows)]
 #[allow(dead_code)]

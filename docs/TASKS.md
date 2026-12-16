@@ -188,10 +188,16 @@ emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-024 — Live USB controls and extension capacity
 
-- P1, IN_REVIEW. Master Agent, feature/task-024-live-controls from develop 5714248.
+- P1, MERGED. Master Agent, feature/task-024-live-controls from develop 5714248.
 - Resize forward video from either endpoint. Allow explicitly enabled taps on
   the assigned Windows output. Authorize the display helper at startup and
   reuse it when a group grows. Test hardware outputs and USB framing separately.
+
+## TASK-025 — Add encrypted local Wi-Fi and simplify menus
+
+- P1, IN_REVIEW. Master Agent, feature/task-025-local-wifi from develop 6b0a255.
+- Offer both video directions and Windows extension on an authenticated local
+  Wi-Fi link without ADB. Keep USB profiles and simplify the connection menus.
 
 ## Parallelism and ownership
 

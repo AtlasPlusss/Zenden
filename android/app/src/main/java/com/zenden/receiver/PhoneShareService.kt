@@ -66,6 +66,8 @@ internal class PhoneShareService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val wifi = pendingWifi
+        pendingWifi = null
         startForeground(41, notification())
         try {
             val session = getSystemService(MediaProjectionManager::class.java)
@@ -82,9 +84,9 @@ internal class PhoneShareService : Service() {
             active = true
             Thread({
                 try {
-                    serve(session)
+                    serve(session, wifi)
                 } catch (error: IOException) {
-                    if (!stopped) Log.i(TAG, "USB screen share ended")
+                    if (!stopped) Log.i(TAG, "Screen share ended")
                 } catch (error: RuntimeException) {
                     if (!stopped) Log.w(TAG, "Could not share the phone display", error)
                 } finally {
@@ -120,7 +122,7 @@ internal class PhoneShareService : Service() {
         val stop = PendingIntent.getService(this, 0, Intent(this, PhoneShareService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Zenden comparte tu pantalla por USB")
+            .setContentTitle("Zenden comparte tu pantalla")
             .setContentText("Pulsa Detener para cerrar la sesión.")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
@@ -128,24 +130,25 @@ internal class PhoneShareService : Service() {
             .build()
     }
 
-    private fun serve(projection: MediaProjection) {
-        ServerSocket().use { listener ->
+    private fun serve(projection: MediaProjection, wifi: WifiPairing?) {
+        (wifi?.listener() ?: ServerSocket()).use { listener ->
             server = listener
             if (stopped) return
             listener.reuseAddress = true
-            listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
+            if (wifi == null) listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
             listener.soTimeout = 200
-            UsbPairing.open(cacheDir, capability = 6).use { pairing ->
+            val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = 6) else null
+            usb.use { pairing ->
                 val deadline = System.nanoTime() + 90_000_000_000L
-                while (!stopped && System.nanoTime() < deadline) {
-                    pairing.offer()
+                while (!stopped && System.nanoTime() < deadline && wifi?.expired()!=true) {
+                    pairing?.offer()
                     val accepted = try { listener.accept() } catch (_: SocketTimeoutException) { continue }
                     accepted.use connectionScope@ { socket ->
                         connection = socket
                         if (stopped) return
                         socket.soTimeout = 2_000
                         socket.tcpNoDelay = true
-                        val key = pairing.key ?: return@connectionScope
+                        val key = wifi?.key ?: pairing?.key ?: return@connectionScope
                         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 128 * 1024))
                         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
                         val mode = try {
@@ -153,7 +156,7 @@ internal class PhoneShareService : Service() {
                         } catch (_: IOException) {
                             return@connectionScope
                         }
-                        pairing.consume()
+                        pairing?.consume()
                         stream(projection, output, mode == AndroidUsbProtocol.Mode.PHONE_RESIZE)
                         return
                     }
@@ -290,6 +293,7 @@ internal class PhoneShareService : Service() {
         if (buffer == null) ByteArray(0) else ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }
 
     companion object {
+        @Volatile internal var pendingWifi: WifiPairing? = null
         const val CONSENT = "projection-consent"
         private const val CHANNEL = "phone-screen-share"
         private const val STOP = "com.zenden.receiver.STOP_PHONE_SHARE"

@@ -33,6 +33,8 @@ const STATUS: usize = 103;
 const SEND: usize = 104;
 const NAV_SCREENS: usize = 105;
 const NAV_SETTINGS: usize = 106;
+const WIFI: usize = 119;
+const PAIR: usize = 120;
 const REFRESH_SOURCES: usize = 107;
 use graph::{NEXT, NODE, PAGE, PREV};
 mod graph;
@@ -85,7 +87,9 @@ struct AndroidDisplay {
 struct UsbSetup {
     controls: [HWND; 4],
     heading: [HWND; 3],
-    nav: [HWND; 2],
+    nav: [HWND; 3],
+    pairing: [HWND; 2],
+    wifi_settings: bool,
     picker: [HWND; 3],
     nodes: [HWND; PAGE],
     pages: [HWND; 2],
@@ -117,8 +121,8 @@ struct UsbSetup {
     next_display_check: Instant,
     configure_display: bool,
     requested_extend: bool,
-    pending: Option<mpsc::Receiver<Result<(android_adb::Forward, android_usb::Target)>>>,
-    forward: Option<android_adb::Forward>,
+    pending: Option<mpsc::Receiver<Result<(crate::lan::Link, android_usb::Target)>>>,
+    forward: Option<crate::lan::Link>,
 }
 
 impl UsbSetup {
@@ -180,7 +184,7 @@ impl UsbSetup {
                     430,
                     65,
                 )?,
-                field(w!("STATIC"), w!("Vídeo por USB"), label, 217, 246, 440, 26)?,
+                field(w!("STATIC"), w!("Vídeo"), label, 217, 246, 440, 26)?,
                 field(
                     w!("STATIC"),
                     w!("Los cambios se aplican a las nuevas transmisiones."),
@@ -209,7 +213,33 @@ impl UsbSetup {
                     w!("Ajustes"),
                     WS_TABSTOP,
                     NAV_SETTINGS,
-                    (12, 133, 137, 42),
+                    (12, 181, 137, 42),
+                )?,
+                child(
+                    w!("BUTTON"),
+                    w!("Añadir Wi-Fi"),
+                    WS_TABSTOP,
+                    WIFI,
+                    (12, 132, 137, 42),
+                )?,
+            ],
+            wifi_settings: false,
+            pairing: [
+                field(
+                    w!("EDIT"),
+                    w!(""),
+                    WS_BORDER | WS_TABSTOP | WINDOW_STYLE((ES_AUTOHSCROLL | ES_PASSWORD) as u32),
+                    217,
+                    173,
+                    448,
+                    38,
+                )?,
+                child(
+                    w!("BUTTON"),
+                    w!("Vincular dispositivo"),
+                    WS_TABSTOP,
+                    PAIR,
+                    (217, 230, 218, 42),
                 )?,
             ],
             picker: [
@@ -282,7 +312,7 @@ impl UsbSetup {
             )?,
             stats: child(
                 w!("BUTTON"),
-                w!("Estadísticas USB: no"),
+                w!("Estadísticas: no"),
                 WS_TABSTOP,
                 VIDEO_STATS,
                 (217, 413, 280, 43),
@@ -424,20 +454,44 @@ impl Window {
                 }
                 return Ok(());
             }
-            if command == NAV_SCREENS || command == NAV_SETTINGS {
+            if command == PAIR && setup.wifi_settings {
+                let code = window_text(setup.pairing[0]);
+                let Some(pairing) = crate::lan::Pairing::parse(&code) else {
+                    self.status("Pega el código completo que aparece en Android.");
+                    return Ok(());
+                };
+                setup.graph.add_wifi(pairing)?;
+                setup.settings = false;
+                setup.wifi_settings = false;
+                unsafe {
+                    SetWindowTextW(setup.pairing[0], w!(""))?;
+                    SetWindowTextW(setup.heading[1], w!("Pantallas"))?;
+                }
+                self.controls("Dispositivo añadido.");
+                return Ok(());
+            }
+            if matches!(command, NAV_SCREENS | NAV_SETTINGS | WIFI) {
                 if setup.sources.is_none() && setup.pending.is_none() && setup.forward.is_none() {
-                    setup.settings = command == NAV_SETTINGS;
+                    setup.settings = command != NAV_SCREENS;
+                    setup.wifi_settings = command == WIFI;
                     unsafe {
                         SetWindowTextW(
                             setup.heading[1],
-                            if setup.settings {
+                            if setup.wifi_settings {
+                                w!("Vincular por Wi-Fi")
+                            } else if setup.settings {
                                 w!("Ajustes")
                             } else {
                                 w!("Pantallas")
                             },
                         )?;
                     }
-                    self.update_controls();
+                    if setup.wifi_settings {
+                        self.controls("Pega el código generado por Zenden en Android.");
+                    } else {
+                        let status = setup.graph.status();
+                        self.controls(&status);
+                    }
                 }
                 return Ok(());
             }
@@ -501,6 +555,7 @@ impl Window {
                 return Ok(());
             };
             let serial = device.serial.clone();
+            let wifi = setup.graph.pairing(&serial);
             let slot = device.slot;
             setup.baseline = if command == SEND {
                 Some(sources::monitor_names()?)
@@ -516,16 +571,16 @@ impl Window {
                         if extend {
                             verify_driver()?;
                         }
-                        let phone = android_adb::Phone::find(serial.trim())?;
-                        if !phone.receiver_ready() {
-                            return Err(Error::new(
-                                E_FAIL,
-                                "Abre Zenden y deja activo el receptor USB en Android.",
-                            ));
-                        }
-                        let forward = android_adb::Forward::open(phone)?;
-                        let target =
-                            android_usb::Target::automatic(forward.port, slot, forward.pairing()?);
+                        let forward = if wifi.is_some() {
+                            crate::lan::Link::Wifi
+                        } else {
+                            let phone = android_adb::Phone::find(serial.trim())?;
+                            if !phone.receiver_ready() {
+                                return Err(Error::new(E_FAIL, "Abre Zenden en Android."));
+                            }
+                            crate::lan::Link::Usb(android_adb::Forward::open(phone)?)
+                        };
+                        let target = forward.target(slot, wifi)?;
                         let target = if viewing_phone {
                             target.phone()?
                         } else {
@@ -538,6 +593,8 @@ impl Window {
             setup.pending = Some(pending);
             self.controls(if extend {
                 "Comprobando el controlador de pantalla…"
+            } else if wifi.is_some() {
+                "Conectando con Android por Wi-Fi…"
             } else {
                 "Buscando el teléfono por USB..."
             });
@@ -648,7 +705,11 @@ impl Window {
             setup.baseline = None;
             setup.share_menu = false;
             setup.display_since = None;
-            self.controls("Conectando por USB…");
+            self.controls(if target.is_wifi() {
+                "Conectando por Wi-Fi…"
+            } else {
+                "Conectando por USB…"
+            });
             return Ok(());
         }
         self.state = State::Active {
@@ -1064,7 +1125,7 @@ impl Window {
             let streaming = current.is_some() || viewing;
             usb_theme::set_state(self.hwnd, ready || connected, setup);
             let quality = if viewing {
-                "Android → PC · USB"
+                "Android → PC"
             } else if let Some(target) = current
                 .map(|s| s.target)
                 .or_else(|| self.android.as_ref().map(|a| a.target))
@@ -1086,12 +1147,29 @@ impl Window {
             };
             self.set_metrics(quality);
             unsafe {
+                for control in setup.pairing {
+                    let _ = ShowWindow(
+                        control,
+                        if setup.wifi_settings {
+                            SW_SHOW
+                        } else {
+                            SW_HIDE
+                        },
+                    );
+                }
                 for control in setup.controls.into_iter().chain([
                     setup.profile,
                     setup.stats,
                     setup.cursor_button,
                 ]) {
-                    let _ = ShowWindow(control, if setup.settings { SW_SHOW } else { SW_HIDE });
+                    let _ = ShowWindow(
+                        control,
+                        if setup.settings && !setup.wifi_settings {
+                            SW_SHOW
+                        } else {
+                            SW_HIDE
+                        },
+                    );
                 }
                 let interactive = panel && current.is_some_and(|s| s.target.interactive());
                 if let Some(stream) = current {
@@ -1180,7 +1258,7 @@ impl Window {
                 let title = if panel {
                     format!("Android {}", setup.graph.selected.unwrap_or_default())
                 } else {
-                    "Conexión USB".into()
+                    "Dispositivos".into()
                 };
                 let _ = SetWindowTextW(setup.heading[2], &HSTRING::from(title));
                 let _ = SetWindowTextW(
@@ -1203,9 +1281,9 @@ impl Window {
                 let _ = SetWindowTextW(
                     setup.stats,
                     if setup.show_stats {
-                        w!("Estadísticas USB: sí")
+                        w!("Estadísticas: sí")
                     } else {
-                        w!("Estadísticas USB: no")
+                        w!("Estadísticas: no")
                     },
                 );
                 for control in setup.picker {
@@ -1385,7 +1463,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                 456,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )?;
-            SetWindowTextW(window.hwnd, w!("Zenden · Android por USB"))?;
+            SetWindowTextW(window.hwnd, w!("Zenden · USB y Wi-Fi"))?;
             SetWindowTextW(window.start, w!("Compartir pantalla"))?;
             SetWindowTextW(window.stop, w!("Detener"))?;
             SetWindowTextW(window.send, w!("Extender escritorio"))?;
@@ -1766,7 +1844,15 @@ extern "system" fn window_proc(
                 if wparam.0 >> 16 == 0
                     && matches!(
                         wparam.0,
-                        START | SEND | STOP | NAV_SCREENS | NAV_SETTINGS | REFRESH_SOURCES | NODE
+                        START
+                            | SEND
+                            | STOP
+                            | NAV_SCREENS
+                            | NAV_SETTINGS
+                            | WIFI
+                            | PAIR
+                            | REFRESH_SOURCES
+                            | NODE
                             ..=NEXT
                                 | VIEW_PHONE
                                 | SHARE_WINDOW

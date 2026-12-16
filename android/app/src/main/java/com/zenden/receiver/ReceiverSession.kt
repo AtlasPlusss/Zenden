@@ -21,6 +21,7 @@ internal class ReceiverSession(
     private val surface: Surface,
     private val usbKey: ByteArray?,
     private val pairingCache: File?,
+    private val wifi: WifiPairing?,
     private val onStatus: (String) -> Unit,
     private val onVideoSize: (Int, Int, Boolean) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
@@ -71,16 +72,16 @@ internal class ReceiverSession(
     }
 
     private fun run() {
-        val live = usbKey != null || pairingCache != null
+        val live = usbKey != null || pairingCache != null || wifi != null
         val port = if (live) AndroidUsbProtocol.PORT else SyntheticProtocol.PORT
         var pairing: UsbPairing? = null
         try {
-            ServerSocket().use { server ->
+            (wifi?.listener() ?: ServerSocket()).use { server ->
                 synchronized(gate) {
                     if (stopped) return
                     listener = server
                     server.reuseAddress = true
-                    server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
+                    if (wifi == null) server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
                 }
                 pairing = pairingCache?.let {
                     val hd = if (hdFastDecoder != null) 8 else 0
@@ -88,19 +89,20 @@ internal class ReceiverSession(
                     UsbPairing.open(it, capability = (1 or 32 or hd or light).toByte())
                 }
                 if (pairing != null) server.soTimeout = 200
-                report(if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
-                while (!stopped) {
+                report(if (wifi != null) "En espera por Wi-Fi. Vincula el código en el PC." else if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
+                while (!stopped && wifi?.expired()!=true) {
                     if (pairing != null) pairing.offer()
                     val accepted = try { server.accept() } catch (_: SocketTimeoutException) { continue }
+                    var authenticated = false
                     accepted.use { socket ->
                         synchronized(gate) {
                             if (stopped) return
                             connection = socket
                         }
                         try {
-                            val key = pairing?.key ?: usbKey
+                            val key = wifi?.key ?: pairing?.key ?: usbKey
                             if (live && key == null) throw IOException("USB session is not paired")
-                            val rendered = decode(socket, key) { pairing?.consume() }
+                            val rendered = decode(socket, key) { pairing?.consume(); authenticated = true }
                             report(if (live) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
                         } catch (error: IOException) {
                             if (!stopped) {
@@ -117,7 +119,9 @@ internal class ReceiverSession(
                             synchronized(gate) { connection = null }
                         }
                     }
+                    if (wifi != null && authenticated) return
                 }
+                if (wifi != null && !stopped) report("El código Wi-Fi expiró.")
             }
         } catch (_: IOException) {
             if (!stopped) report("No se pudo abrir el receptor local.")
@@ -134,7 +138,7 @@ internal class ReceiverSession(
         val mode = if (usbKey == null) AndroidUsbProtocol.Mode.LEGACY else {
             val mode = AndroidUsbProtocol.authenticate(input, socket.getOutputStream(), usbKey)
             onAuthenticated()
-            report("Conectado por USB. En espera de vídeo.")
+            report(if (wifi != null) "Conectado por Wi-Fi." else "Conectado por USB. En espera de vídeo.")
             mode
         }
         val hd = mode != AndroidUsbProtocol.Mode.LEGACY

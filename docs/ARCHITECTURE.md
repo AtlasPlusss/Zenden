@@ -99,3 +99,9 @@ Demonstrate one explicitly selected source reaching a diagnostic receiver, user 
 visible state, bounded memory behavior, disconnect recovery and documented measurements.
 Set numerical latency/FPS/quality goals only after baseline measurement on named hardware.
 LAN use requires an accepted trust/authentication design; a phone is not required.
+
+Local Wi-Fi uses Android Keystore for the TLS server identity and Windows
+Schannel for the client. The trusted pairing code provides the exact peer
+fingerprint and an ephemeral secret for the existing authenticated handshake.
+The transport reuses the device graph and video workers. Its initial profile
+supports Windows sharing, extension and Android sharing with platform consent.
