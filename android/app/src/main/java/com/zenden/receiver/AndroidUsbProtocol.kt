@@ -90,6 +90,13 @@ internal object AndroidUsbProtocol {
         repeat(3) { magic = (magic shl 8) or input.readUnsignedByte() }
         val receivedSequence = input.readLong()
         val size = input.readInt()
+        if (magic == FORMAT && receivedSequence == sequence && size == 8) {
+            val width = input.readInt()
+            val height = input.readInt()
+            if ((width == HD_WIDTH && height == HD_HEIGHT) ||
+                (width == LIGHT_WIDTH && height == LIGHT_HEIGHT)) return -height
+            throw IOException("Invalid USB video dimensions")
+        }
         if (magic != VIDEO || receivedSequence != sequence || size !in 0..buffer.size) {
             throw IOException("Invalid USB frame header")
         }

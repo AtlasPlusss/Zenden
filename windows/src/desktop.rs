@@ -2,7 +2,7 @@ use crate::capture::{Capture, CaptureUpdate};
 use crate::live::Worker;
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::receiver::Receiver;
-use crate::virtual_display::{DisplayProcess, VirtualDisplay, verify_driver};
+use crate::virtual_display::{DisplayBroker, VirtualDisplay, verify_driver};
 use crate::{android_adb, android_usb};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, TryRecvError};
@@ -41,6 +41,8 @@ const SHARE_WINDOW: usize = 110;
 const SHARE_DISPLAY: usize = 111;
 const VIDEO_PROFILE: usize = 112;
 const VIDEO_STATS: usize = 113;
+const RESOLUTION: usize = 117;
+const TOUCH: usize = 118;
 const VIDEO_CURSOR: usize = 114;
 const SOURCE_LIST: usize = 115;
 const METRICS: usize = 116;
@@ -88,12 +90,16 @@ struct UsbSetup {
     nodes: [HWND; PAGE],
     pages: [HWND; 2],
     graph: graph::Graph,
+    resuming: std::collections::VecDeque<graph::Paused>,
+    broker: Option<std::rc::Rc<DisplayBroker>>,
     view: HWND,
     share_window: HWND,
     share_display: HWND,
     profile: HWND,
     stats: HWND,
     cursor_button: HWND,
+    resolution: HWND,
+    touch: HWND,
     show_cursor: bool,
 
     share_menu: bool,
@@ -244,6 +250,8 @@ impl UsbSetup {
                 child(w!("BUTTON"), w!("›"), WS_TABSTOP, NEXT, (646, 498, 46, 32))?,
             ],
             graph: graph::Graph::default(),
+            broker: None,
+            resuming: Default::default(),
             view: child(
                 w!("BUTTON"),
                 w!("Ver pantalla del móvil"),
@@ -278,6 +286,20 @@ impl UsbSetup {
                 WS_TABSTOP,
                 VIDEO_STATS,
                 (217, 413, 280, 43),
+            )?,
+            resolution: child(
+                w!("BUTTON"),
+                w!("Resolución"),
+                WS_TABSTOP,
+                RESOLUTION,
+                (750, 259, 208, 43),
+            )?,
+            touch: child(
+                w!("BUTTON"),
+                w!("Activar toque"),
+                WS_TABSTOP,
+                TOUCH,
+                (750, 312, 208, 43),
             )?,
             cursor_button: child(
                 w!("BUTTON"),
@@ -364,6 +386,22 @@ impl Window {
             return Ok(());
         }
         if let Some(setup) = self.usb_setup.as_mut() {
+            if matches!(command, RESOLUTION | TOUCH) {
+                if let Some(slot) = setup.graph.selected
+                    && let Some(stream) = setup.graph.streams.get_mut(&slot)
+                    && stream.target.interactive()
+                    && !setup.settings
+                {
+                    if command == RESOLUTION {
+                        stream.resize(if stream.height == 720 { 540 } else { 720 })?;
+                    } else if stream.output.is_some() {
+                        let _ = stream.codec.control();
+                        stream.touch = !stream.touch;
+                    }
+                    self.update_controls();
+                }
+                return Ok(());
+            }
             if (NODE..=NEXT).contains(&command) {
                 if !setup.settings && setup.pending.is_none() && setup.forward.is_none() {
                     setup.graph.select(command);
@@ -445,12 +483,6 @@ impl Window {
             }
             if command == START {
                 setup.share_menu = true;
-                if setup.graph.full() {
-                    self.controls(
-                        "Para ampliar el grupo, detén las extensiones y vuelve a iniciarlas.",
-                    );
-                    return Ok(());
-                }
                 self.update_controls();
                 return Ok(());
             }
@@ -520,6 +552,21 @@ impl Window {
             && let Some((item, output)) =
                 sources::known_extension(self.hwnd, before, 1, &mut setup.configure_display)?
         {
+            if let Some(previous) = setup.resuming.pop_front() {
+                let adapter = setup
+                    .display
+                    .clone()
+                    .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                let stream = previous.resume(item, output, adapter)?;
+                setup.graph.streams.insert(stream.target.slot, stream);
+                if let Some(before) = setup.baseline.as_mut() {
+                    before.push(output);
+                }
+                setup.configure_display = true;
+                setup.display_since = Some(Instant::now());
+                self.update_controls();
+                return Ok(());
+            }
             setup.output = Some(output);
             setup.sources = None;
             setup.display_since = None;
@@ -589,9 +636,13 @@ impl Window {
                     display: setup.display.take(),
                     output: setup.output.take(),
                     _forward: forward,
+                    cursor,
                     sample: None,
                     metrics: String::new(),
                     live: false,
+                    height: target.video_settings().map_or(0, |s| s.height),
+                    touch: false,
+                    last_tap: None,
                 },
             );
             setup.baseline = None;
@@ -687,21 +738,21 @@ impl Window {
                                 .values()
                                 .filter_map(|s| s.output)
                                 .collect::<Vec<_>>();
-                            if outputs.len() >= usize::from(adapter.capacity) {
-                                return Err(Error::new(
-                                    E_FAIL,
-                                    "Conecta todos los equipos y reinicia las extensiones para ampliar el grupo.",
-                                ));
+                            if outputs.len() < usize::from(adapter.capacity) {
+                                excluded.extend(outputs);
+                                setup.baseline = Some(excluded);
+                                setup.display = Some(adapter);
+                                setup.display_since = Some(Instant::now());
+                                setup.next_display_check = Instant::now();
+                                setup.configure_display = true;
+                                setup.requested_extend = false;
+                                self.controls("Asignando pantalla virtual…");
+                                return Ok(());
                             }
-                            excluded.extend(outputs);
+                            // The user chose Ampliar y extender. Keep sockets, release only
+                            // virtual captures and start a larger pool on the same helper.
                             setup.baseline = Some(excluded);
-                            setup.display = Some(adapter);
-                            setup.display_since = Some(Instant::now());
-                            setup.next_display_check = Instant::now();
-                            setup.configure_display = true;
-                            setup.requested_extend = false;
-                            self.controls("Asignando pantalla virtual…");
-                            return Ok(());
+                            setup.resuming = setup.graph.pause_extensions()?;
                         }
                         let capacity = u8::try_from(
                             setup
@@ -710,33 +761,25 @@ impl Window {
                                 .iter()
                                 .filter(|d| d.authorized)
                                 .count()
-                                .max(1),
+                                .max(1 + setup.resuming.len()),
                         )
                         .map_err(|_| Error::new(E_FAIL, "Demasiadas pantallas virtuales."))?;
-                        if capacity == 1 {
-                            self.status("Autoriza Windows para crear una pantalla virtual.");
-                        } else {
-                            self.status(&format!(
-                                "Autoriza Windows para crear {capacity} pantallas virtuales."
-                            ));
+                        if setup.broker.is_none() {
+                            setup.broker =
+                                Some(std::rc::Rc::new(DisplayBroker::launch(self.hwnd)?));
                         }
-                        let display = match DisplayProcess::launch(self.hwnd, capacity) {
-                            Err(error)
-                                if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) =>
-                            {
-                                self.stop("Solicitud de administrador cancelada.");
-                                return Ok(());
-                            }
-                            result => result?,
-                        };
-                        let setup = self.usb_setup.as_mut().expect("USB workspace");
+                        let broker = setup
+                            .broker
+                            .as_ref()
+                            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                        let display = broker.start(capacity)?;
                         setup.display = Some(std::rc::Rc::new(graph::Adapter {
                             process: display,
                             baseline: setup.baseline.clone().unwrap_or_default(),
                             capacity,
                         }));
                         setup.display_since = Some(Instant::now());
-                        setup.next_display_check = Instant::now();
+                        setup.next_display_check = Instant::now() + Duration::from_millis(600);
                         setup.configure_display = true;
                         setup.requested_extend = false;
                         self.controls("Windows está preparando la pantalla extendida…");
@@ -782,20 +825,20 @@ impl Window {
             if let Some(since) = setup.display_since {
                 if ready && Instant::now() >= setup.next_display_check {
                     setup.next_display_check = Instant::now() + Duration::from_millis(300);
-                    let Some(before) = setup.baseline.as_deref() else {
-                        return Ok(());
-                    };
+                    // Do not grab the first output while the rest are still cloned.
                     if !setup.requested_extend
-                        && since.elapsed() >= Duration::from_secs(2)
-                        && before.len() == 1
+                        && display.baseline.len() == 1
                         && sources::monitor_names()?.len()
-                            < before.len() + usize::from(display.capacity)
+                            < display.baseline.len() + usize::from(display.capacity)
                     {
+                        if since.elapsed() < Duration::from_secs(2) {
+                            return Ok(());
+                        }
                         setup.requested_extend = true;
                         if sources::request_extension().is_err() {
                             self.status("Selecciona Extender en Windows con Win + P.");
-                            return Ok(());
                         }
+                        return Ok(());
                     }
                     if since.elapsed() >= Duration::from_secs(12) {
                         return Err(Error::new(
@@ -968,6 +1011,7 @@ impl Window {
             setup.display_since = None;
             setup.display = None;
             setup.output = None;
+            setup.resuming.clear();
             self.android = None;
         }
         self.controls(status);
@@ -1026,7 +1070,9 @@ impl Window {
                 .or_else(|| self.android.as_ref().map(|a| a.target))
             {
                 if let Some(settings) = target.video_settings() {
-                    match (settings.height, settings.fps) {
+                    match (current.map_or(settings.height, |s| s.height), settings.fps) {
+                        (540, 30) => "540p · hasta 30 FPS",
+                        (540, 15) => "540p · hasta 15 FPS",
                         (540, 60) => "540p · hasta 60 FPS",
                         (_, 60) => "720p · hasta 60 FPS",
                         (_, 30) => "720p · hasta 30 FPS",
@@ -1047,7 +1093,31 @@ impl Window {
                 ]) {
                     let _ = ShowWindow(control, if setup.settings { SW_SHOW } else { SW_HIDE });
                 }
+                let interactive = panel && current.is_some_and(|s| s.target.interactive());
+                if let Some(stream) = current {
+                    let _ = SetWindowTextW(
+                        setup.resolution,
+                        if stream.height == 720 {
+                            w!("Cambiar a 540p")
+                        } else {
+                            w!("Cambiar a 720p")
+                        },
+                    );
+                    let _ = SetWindowTextW(
+                        setup.touch,
+                        if stream.touch {
+                            w!("Desactivar toque")
+                        } else {
+                            w!("Activar toque")
+                        },
+                    );
+                }
                 for (control, visible) in [
+                    (setup.resolution, interactive),
+                    (
+                        setup.touch,
+                        interactive && current.is_some_and(|s| s.output.is_some()),
+                    ),
                     (setup.view, offer_actions && !sharing),
                     (setup.share_window, sharing),
                     (setup.share_display, sharing),
@@ -1145,7 +1215,15 @@ impl Window {
                     let _ = EnableWindow(control, !connecting && setup.forward.is_none());
                     let _ = InvalidateRect(Some(control), None, false);
                 }
-                let _ = ShowWindow(self.send, if sharing { SW_SHOW } else { SW_HIDE });
+                let _ = SetWindowTextW(
+                    self.send,
+                    if setup.graph.full() {
+                        w!("Ampliar y extender")
+                    } else {
+                        w!("Extender escritorio")
+                    },
+                );
+                let _ = ShowWindow(self.send, if offer_actions { SW_SHOW } else { SW_HIDE });
                 let _ = ShowWindow(
                     self.start,
                     if (offer_actions && !sharing) || choosing {
@@ -1170,10 +1248,7 @@ impl Window {
                         offer_actions && ready && self.retiring.is_none()
                     },
                 );
-                let _ = EnableWindow(
-                    self.send,
-                    sharing && ready && !setup.graph.full() && self.retiring.is_none(),
-                );
+                let _ = EnableWindow(self.send, offer_actions && ready && self.retiring.is_none());
                 let _ = SetWindowTextW(
                     self.stop,
                     if streaming {
@@ -1280,7 +1355,17 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
         }
         window.controls("Start the USB receiver on Android, then add a display.");
     } else if let Mode::AndroidSetup = mode {
-        let setup = UsbSetup::create(window.hwnd)?;
+        let mut setup = UsbSetup::create(window.hwnd)?;
+        let approval = match DisplayBroker::launch(window.hwnd) {
+            Ok(broker) => {
+                setup.broker = Some(std::rc::Rc::new(broker));
+                "Buscando dispositivos USB…"
+            }
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
+                "Puedes compartir sin extender. Autoriza al extender."
+            }
+            Err(_) => "Se solicitará permiso al extender.",
+        };
         usb_theme::install(
             [(window.start, 305), (window.send, 358), (window.stop, 411)],
             &setup,
@@ -1305,7 +1390,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             SetWindowTextW(window.stop, w!("Detener"))?;
             SetWindowTextW(window.send, w!("Extender escritorio"))?;
         }
-        window.controls("Buscando el teléfono. Abre Zenden en Android.");
+        window.controls(approval);
     } else {
         window.controls("Ready. Choose a window or display to begin.");
     }
@@ -1689,6 +1774,8 @@ extern "system" fn window_proc(
                                 | VIDEO_PROFILE
                                 | VIDEO_STATS
                                 | VIDEO_CURSOR
+                                | RESOLUTION
+                                | TOUCH
                     ) =>
             {
                 // Queue the action so opening the picker cannot reenter application state.

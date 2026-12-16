@@ -59,6 +59,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         }
     }
     private lateinit var streamInfo: TextView
+    private lateinit var resolution: Button
+    private var videoHeightPx = 0
     private lateinit var scale: Button
     private var videoAspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
     private var session: ReceiverSession? = null
@@ -84,6 +86,12 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(event: MotionEvent): Boolean = true
+            override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+                if (streaming && menu.visibility != View.VISIBLE && video.width > 0 && video.height > 0) {
+                    session?.tap((event.x - video.left) / video.width, (event.y - video.top) / video.height)
+                }
+                return true
+            }
             override fun onDoubleTap(event: MotionEvent): Boolean {
                 if (streaming) setMenu(menu.visibility != View.VISIBLE)
                 return true
@@ -185,7 +193,13 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             scale.text = if (fill) "Ajustar imagen" else "Rellenar pantalla"
             layoutVideo()
         }
-        menu.addView(scale)
+        resolution = button("Resolución") {
+            session?.resolution(videoHeightPx == AndroidUsbProtocol.HD_HEIGHT)
+        }
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controls.addView(scale, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(resolution, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        menu.addView(controls)
         menu.addView(button("Volver al vídeo") { setMenu(false) })
         menu.addView(button("Salir de la transmisión") { stopSession("Transmisión detenida.") })
 
@@ -268,10 +282,13 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             key,
             if (mode == Mode.USB) cacheDir else null,
             onStatus = { message -> runOnUiThread { if (generation == token && !stopping) status.text = message } },
-            onVideoSize = { width, height ->
+            onVideoSize = { width, height, interactive ->
                 runOnUiThread {
                     if (generation == token && !stopping) {
                         streamInfo.text = "Vídeo · $width × $height"
+                        videoHeightPx = height
+                        resolution.visibility = if (interactive) View.VISIBLE else View.GONE
+                        resolution.text = if (height == AndroidUsbProtocol.HD_HEIGHT) "Cambiar a 540p" else "Cambiar a 720p"
                         videoAspect = width.toFloat() / height
                         layoutVideo()
                     }

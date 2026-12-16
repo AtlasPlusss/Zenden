@@ -22,11 +22,24 @@ internal class ReceiverSession(
     private val usbKey: ByteArray?,
     private val pairingCache: File?,
     private val onStatus: (String) -> Unit,
-    private val onVideoSize: (Int, Int) -> Unit,
+    private val onVideoSize: (Int, Int, Boolean) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
 ) : Closeable {
     private val gate = Any()
+    @Volatile private var controls: java.util.concurrent.ArrayBlockingQueue<ByteArray>? = null
+
+    fun resolution(light: Boolean) {
+        controls?.offer(byteArrayOf(if (light) 1 else 2, 0, 0, 0, 0))
+    }
+
+    fun tap(x: Float, y: Float) {
+        if (x !in 0f..1f || y !in 0f..1f) return
+        val packet = ByteBuffer.allocate(5).put(3.toByte())
+            .putShort((x * 65535).toInt().toShort()).putShort((y * 65535).toInt().toShort())
+        controls?.offer(packet.array())
+    }
+
     private var listener: ServerSocket? = null
     private var connection: Socket? = null
     @Volatile private var stopped = false
@@ -72,7 +85,7 @@ internal class ReceiverSession(
                 pairing = pairingCache?.let {
                     val hd = if (hdFastDecoder != null) 8 else 0
                     val light = if (lightFastDecoder != null) 16 else 0
-                    UsbPairing.open(it, capability = (1 or hd or light).toByte())
+                    UsbPairing.open(it, capability = (1 or 32 or hd or light).toByte())
                 }
                 if (pairing != null) server.soTimeout = 200
                 report(if (live) "En el PC, selecciona Android → Compartir pantalla → Extender escritorio para usar el móvil como segunda pantalla." else "En espera en el puerto $port")
@@ -125,7 +138,48 @@ internal class ReceiverSession(
             mode
         }
         val hd = mode != AndroidUsbProtocol.Mode.LEGACY
-        val light = mode == AndroidUsbProtocol.Mode.FAST_LIGHT
+        val queue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(3)
+        var writer: Thread? = null
+        var sequence = 0L
+        var nextHeight = 0
+        var total = 0
+        try {
+            while (!stopped) {
+                val initial = nextHeight
+                nextHeight = 0
+                total += decodeSegment(input, usbKey, mode, hd, initial, sequence) { height, next ->
+                    if (!hd || usbKey == null || pairingCache == null) throw IOException("Unexpected USB resize")
+                    if (writer == null) {
+                        val output = socket.getOutputStream()
+                        writer = Thread({
+                            try {
+                                while (!Thread.currentThread().isInterrupted) output.write(queue.take())
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            } catch (_: IOException) {
+                                // Socket teardown ends both directions.
+                            }
+                        }, "zenden-controls").apply { isDaemon = true; start() }
+                        controls = queue
+                    }
+                    nextHeight = height
+                    sequence = next
+                }
+                if (nextHeight == 0) break
+            }
+            return total
+        } finally {
+            controls = null
+            writer?.interrupt()
+        }
+    }
+
+    private fun decodeSegment(
+        input: DataInputStream, usbKey: ByteArray?, mode: AndroidUsbProtocol.Mode,
+        hd: Boolean, initial: Int, start: Long, resize: (Int, Long) -> Unit,
+    ): Int {
+        val light = if (initial == 0) mode == AndroidUsbProtocol.Mode.FAST_LIGHT
+            else initial == AndroidUsbProtocol.LIGHT_HEIGHT
         val width = if (light) AndroidUsbProtocol.LIGHT_WIDTH else if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
         val height = if (light) AndroidUsbProtocol.LIGHT_HEIGHT else if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
         val frameMicros = when (mode) {
@@ -140,7 +194,12 @@ internal class ReceiverSession(
             else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
 
         var firstSize: Int
-        do { firstSize = readUnit(0) ?: return 0 } while (firstSize == 0)
+        do { firstSize = readUnit(start) ?: return 0 } while (firstSize == 0)
+        if (firstSize < 0) {
+            if (initial != 0) throw IOException("Expected a video frame")
+            resize(-firstSize, start)
+            return 0
+        }
         val first = SyntheticProtocol.splitFirstFrame(buffer, firstSize)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
         if (hd) format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, buffer.size)
@@ -162,7 +221,7 @@ internal class ReceiverSession(
         try {
             decoder.configure(format, surface, null, 0)
             decoder.start()
-            onVideoSize(width, height)
+            onVideoSize(width, height, initial != 0)
             fun drain(waitMicros: Long): Boolean {
                 var wait = waitMicros
                 while (!stopped) {
@@ -217,11 +276,15 @@ internal class ReceiverSession(
 
             queue(first.pixels, first.pixels.size, 0)
             drain(10_000)
-            var sequence = 1L
+            var sequence = start + 1L
             while (usbKey != null || sequence < SyntheticProtocol.FRAMES) {
                 val size = readUnit(sequence) ?: break
+                if (size < 0) {
+                    resize(-size, sequence)
+                    return rendered
+                }
                 if (size > 0) {
-                    queue(buffer, size, sequence)
+                    queue(buffer, size, sequence - start)
                     sequence++
                 }
                 drain(if (mode.isFast) 3_000 else 10_000)

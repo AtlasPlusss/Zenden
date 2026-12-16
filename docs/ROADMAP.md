@@ -26,5 +26,6 @@ one or two additional displays. Host work takes priority over mobile development
 | 7 | Measured optimization, packaging and release candidate | Stable validated vertical slice |
 
 The initial Kotlin receiver and Android emulator validation are approved. This
-diagnostic runs alongside the Windows host work. Audio, remote control, recording,
+diagnostic runs alongside the Windows host work. Android touch input is scoped to
+its assigned Windows extended display. Audio, Windows-to-Android control, recording,
 Internet/cloud and full cross-platform compatibility are outside confirmed scope.

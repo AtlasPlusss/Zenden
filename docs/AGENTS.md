@@ -22,7 +22,7 @@ operations instead of asking the owner to execute commands available to agents.
 ## Purpose and scope
 
 Build a primarily Rust desktop application that extends the Windows desktop onto
-one or two phones or tablets. Each connected device should show an independent
+multiple phones or tablets. Each connected device should show an independent
 additional display. See [the product goal and acceptance scenarios](PRODUCT.md).
 Screen streaming is the delivery mechanism. Prioritize Windows host development and
 validate it independently with desktop diagnostic receivers or simulated clients.
@@ -32,7 +32,9 @@ The phone must grant platform capture consent for each sharing session.
 The owner approved an initial Kotlin Android receiver in this repository and emulator
 testing. Keep Windows host development first and the Android app scoped to receiver
 validation. Further mobile features require the corresponding product decision.
-Audio, remote control in either direction, file transfer, Internet connectivity,
+The owner also approved Android taps as clicks on their assigned Windows
+extended display. Windows-to-Android input control remains outside scope.
+Audio, file transfer, Internet connectivity,
 external servers, cloud, accounts, payments, recording and full cross-platform support
 are unconfirmed. Do not implement them by assumption.
 

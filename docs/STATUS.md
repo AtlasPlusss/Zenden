@@ -185,3 +185,11 @@ unused outputs remain part of the desktop until the last extension stops.
 Discovery, selection, paging and slot stability were tested with fixtures.
 Multi-phone playback, disconnect recovery and sustainable throughput remain
 unverified on physical hardware. No change to the TASK-022 APK is required.
+
+TASK-024 verified on Windows that one elevated helper can provision a group
+with one output, release it, then provision three independent 1280 × 720
+capture targets and restore the original display. The temporary options file
+was removed. Automated tests verified live 720p → 540p → 720p over one socket,
+input validation and helper lifecycle. Windows release and Android debug builds
+passed. Simultaneous playback, touch and group expansion with the new APK on
+physical phones remain to be verified.

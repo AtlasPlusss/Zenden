@@ -173,6 +173,15 @@ impl Capture {
         Ok(capture)
     }
 
+    pub(crate) fn set_bounds(&self, width: usize, height: usize) -> Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| Error::from_hresult(E_FAIL))?
+            .preview
+            .set_bounds(width, height);
+        Ok(())
+    }
+
     pub(crate) fn set_frame_sink(&self, sink: FrameSink) -> Result<()> {
         self.state
             .lock()
