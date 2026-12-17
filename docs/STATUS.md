@@ -274,3 +274,9 @@ video aspect ratio, and restores the prior window rectangle when leaving it.
 The desktop controls are hidden while the compact view is active. The video
 reflows during the Windows resize loop and the edges maintain the stream's
 aspect ratio, including in portrait.
+
+TASK-035 traced an extra monitor with one USB tablet to a leftover Zenden-format
+driver options file requesting two outputs. The desktop process refreshes that
+format only after the previous adapter has closed. Tests cover two to one, one
+to three, and preserving a custom file. The elevated helper can reuse a matching
+file and still creates its temporary configuration for a fresh multi-screen setup.

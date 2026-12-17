@@ -254,6 +254,12 @@ emulator receiver is a parallel interoperability diagnostic.
 - P2, IN_REVIEW. Master Agent, fix/task-034-stable-display-label from develop 5f6f569.
 - Keep transient Windows display paths out of the extension status shown to users.
 
+## TASK-035 — Recover the requested virtual display count
+
+- P1, IN_REVIEW. Master Agent, fix/task-035-virtual-display-count based on TASK-034.
+- Refresh a stale Zenden-format driver options file before starting an adapter.
+  Preserve custom driver settings and test transitions between monitor counts.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review
