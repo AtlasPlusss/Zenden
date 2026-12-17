@@ -271,3 +271,6 @@ TASK-033 replaces the input popup with a direct gesture toggle. The phone
 viewer has a visible Solo vídeo button in the device panel. Its compact
 mode uses the same HWND, removes the caption and workspace frame, keeps the
 video aspect ratio, and restores the prior window rectangle when leaving it.
+The desktop controls are hidden while the compact view is active. The video
+reflows during the Windows resize loop and the edges maintain the stream's
+aspect ratio, including in portrait.

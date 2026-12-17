@@ -51,7 +51,7 @@ const METRICS: usize = 116;
 const PHONE_MENU: usize = 121;
 const COMMAND: u32 = WM_APP + 1;
 const DISPLAY_CHANGED: u32 = WM_APP + 2;
-const PREVIEW_RESIZED: u32 = WM_APP + 3;
+const PHONE_PREVIEW: i32 = 122;
 const TIMER: usize = 1;
 
 #[cfg(test)]
@@ -399,6 +399,7 @@ struct Window {
     phone_menu: HWND,
     phone_expanded: bool,
     phone_restore: Option<(isize, RECT)>,
+    phone_hidden_controls: Vec<HWND>,
     phone_lower: bool,
     state: State,
     retiring: Option<JoinHandle<()>>,
@@ -1347,6 +1348,23 @@ impl Window {
             };
             self.phone_expanded = compact;
             COMPACT_PHONE.set(compact);
+            if compact {
+                let mut sibling = GetWindow(self.hwnd, GW_CHILD);
+                while let Ok(child) = sibling {
+                    sibling = GetWindow(child, GW_HWNDNEXT);
+                    if child != self.preview
+                        && child != self.phone_menu
+                        && GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE.0 as isize != 0
+                    {
+                        self.phone_hidden_controls.push(child);
+                        let _ = ShowWindow(child, SW_HIDE);
+                    }
+                }
+            } else {
+                for child in self.phone_hidden_controls.drain(..) {
+                    let _ = ShowWindow(child, SW_SHOWNOACTIVATE);
+                }
+            }
             SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
             let _ = SetWindowPos(
                 self.hwnd,
@@ -1377,36 +1395,27 @@ impl Window {
     }
 
     fn layout_phone_preview(&self) {
-        let (mut x, mut y, mut width, mut height) = (184, 86, 528, 456);
-        // The overlay occupies the client area only when the video is expanded.
+        if self.phone_expanded {
+            layout_compact(self.hwnd);
+            return;
+        }
         unsafe {
-            if self.phone_expanded {
-                let mut client = RECT::default();
-                if GetClientRect(self.hwnd, &mut client).is_ok() {
-                    (x, y, width, height) = (0, 0, client.right, client.bottom);
-                }
-            }
             let _ = SetWindowPos(
                 self.preview,
                 Some(HWND_TOP),
-                x,
-                y,
-                width,
-                height,
+                184,
+                86,
+                528,
+                456,
                 SWP_NOACTIVATE,
             );
-            let (mx, my, mw, mh) = if self.phone_expanded {
-                ((width - 62) / 2, height - 34, 62, 29)
-            } else {
-                (750, 358, 208, 43)
-            };
             let _ = SetWindowPos(
                 self.phone_menu,
                 Some(HWND_TOP),
-                mx,
-                my,
-                mw,
-                mh,
+                750,
+                358,
+                208,
+                43,
                 SWP_NOACTIVATE,
             );
             let _ = InvalidateRect(Some(self.preview), None, false);
@@ -1429,6 +1438,9 @@ impl Window {
     }
 
     fn update_controls(&self) {
+        if self.phone_expanded {
+            return;
+        }
         let idle = matches!(self.state, State::Idle);
         let adding_display = self
             .android
@@ -1871,10 +1883,6 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             if message.hwnd == window.hwnd {
                 let result = match message.message {
                     COMMAND if receiver.is_none() => window.command(message.wParam.0),
-                    PREVIEW_RESIZED if window.phone_expanded => {
-                        window.layout_phone_preview();
-                        Ok(())
-                    }
                     DISPLAY_CHANGED
                         if window.usb_setup.as_ref().is_some_and(|setup| {
                             setup.baseline.is_some() && setup.sources.is_some()
@@ -2065,7 +2073,7 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             WIDTH as i32,
             HEIGHT as i32,
             Some(hwnd),
-            None,
+            Some(HMENU(PHONE_PREVIEW as isize as *mut _)),
             Some(instance),
             None,
         )?;
@@ -2108,6 +2116,7 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             phone_menu,
             phone_expanded: false,
             phone_restore: None,
+            phone_hidden_controls: Vec::new(),
             phone_lower: false,
             state: State::Idle,
             retiring: None,
@@ -2247,10 +2256,98 @@ fn fit_preview(
     )
 }
 
+fn phone_dimensions() -> (i32, i32) {
+    PREVIEW.with(|slot| {
+        slot.borrow().as_ref().map_or((1280, 720), |(image, _)| {
+            (image.width as i32, image.height as i32)
+        })
+    })
+}
+
+fn layout_compact(hwnd: HWND) {
+    let mut client = RECT::default();
+    // The video and its menu are children of this window on the same UI thread.
+    unsafe {
+        if GetClientRect(hwnd, &mut client).is_err() || client.right <= 0 || client.bottom <= 0 {
+            return;
+        }
+        if let Ok(preview) = GetDlgItem(Some(hwnd), PHONE_PREVIEW) {
+            let _ = SetWindowPos(
+                preview,
+                Some(HWND_TOP),
+                0,
+                0,
+                client.right,
+                client.bottom,
+                SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(preview), None, false);
+        }
+        if let Ok(menu) = GetDlgItem(Some(hwnd), PHONE_MENU as i32) {
+            let _ = SetWindowPos(
+                menu,
+                Some(HWND_TOP),
+                (client.right - 62) / 2,
+                client.bottom - 34,
+                62,
+                29,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn size_compact(rect: &mut RECT, edge: u32, width: i32, height: i32) {
+    let (w, h) = if matches!(edge, WMSZ_TOP | WMSZ_BOTTOM) {
+        let h = (rect.bottom - rect.top).max(120);
+        (
+            (i64::from(h) * i64::from(width) / i64::from(height)) as i32,
+            h,
+        )
+    } else {
+        let w = (rect.right - rect.left).max(160);
+        (
+            w,
+            (i64::from(w) * i64::from(height) / i64::from(width)) as i32,
+        )
+    };
+    if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+        rect.left = rect.right - w;
+    } else {
+        rect.right = rect.left + w;
+    }
+    if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        rect.top = rect.bottom - h;
+    } else {
+        rect.bottom = rect.top + h;
+    }
+}
+
 #[test]
 fn phone_preview_centers_portrait_and_landscape_without_cropping() {
     assert_eq!(fit_preview(1920, 1080, 576, 1280), (717, 0, 486, 1080));
     assert_eq!(fit_preview(528, 456, 1280, 720), (0, 79, 528, 297));
+    let mut landscape = RECT {
+        right: 1600,
+        bottom: 720,
+        ..Default::default()
+    };
+    size_compact(&mut landscape, WMSZ_RIGHT, 1280, 720);
+    assert_eq!((landscape.right, landscape.bottom), (1600, 900));
+    let mut portrait = RECT {
+        left: 10,
+        top: 20,
+        right: 442,
+        bottom: 980,
+    };
+    size_compact(&mut portrait, WMSZ_TOP, 540, 1200);
+    assert_eq!(
+        (
+            portrait.right - portrait.left,
+            portrait.bottom - portrait.top
+        ),
+        (432, 960)
+    );
 }
 
 extern "system" fn window_proc(
@@ -2297,9 +2394,20 @@ extern "system" fn window_proc(
                     _ => HTCAPTION,
                 } as isize)
             }
-            WM_SIZE | WM_EXITSIZEMOVE if COMPACT_PHONE.get() => {
-                let _ = PostMessageW(Some(hwnd), PREVIEW_RESIZED, WPARAM(0), LPARAM(0));
+            WM_SIZE if COMPACT_PHONE.get() => {
+                layout_compact(hwnd);
                 LRESULT(0)
+            }
+            WM_SIZING if COMPACT_PHONE.get() && lparam.0 != 0 => {
+                let (width, height) = phone_dimensions();
+                // WM_SIZING provides a writable RECT valid for this message.
+                size_compact(
+                    &mut *(lparam.0 as *mut RECT),
+                    wparam.0 as u32,
+                    width,
+                    height,
+                );
+                LRESULT(1)
             }
             WM_COMMAND
                 if wparam.0 & 0xffff == SOURCE_LIST && wparam.0 >> 16 == LBN_SELCHANGE as usize =>

@@ -600,8 +600,16 @@ mod tests {
         let mut before = RECT::default();
         let mut restored = RECT::default();
         unsafe { GetWindowRect(window.hwnd, &mut before)? };
+        unsafe {
+            let _ = ShowWindow(window.status, SW_SHOW);
+        }
         window.set_phone_compact(true);
         assert!(window.phone_expanded);
+        window.update_controls();
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(window.status, GWL_STYLE) } & WS_VISIBLE.0 as isize,
+            0
+        );
         assert_eq!(
             unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) } & WS_CAPTION.0 as isize,
             0
@@ -617,11 +625,14 @@ mod tests {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?
         };
-        window.layout_phone_preview();
         let mut video = RECT::default();
         unsafe { GetClientRect(window.preview, &mut video)? };
         assert_eq!((video.right, video.bottom), (640, 360));
         window.set_phone_compact(false);
+        assert_ne!(
+            unsafe { GetWindowLongPtrW(window.status, GWL_STYLE) } & WS_VISIBLE.0 as isize,
+            0
+        );
         unsafe { GetWindowRect(window.hwnd, &mut restored)? };
         assert_eq!(before, restored);
         // The hidden fixture owns its window and has no active capture or USB session.
