@@ -85,7 +85,7 @@ internal object AndroidUsbProtocol {
         output.flush()
     }
 
-    fun readUnit(input: DataInputStream, sequence: Long, buffer: ByteArray): Int? {
+    fun readUnit(input: DataInputStream, sequence: Long, buffer: ByteArray, gestures: (() -> Unit)? = null): Int? {
         val first = input.read()
         if (first == -1) return null
         var magic = first
@@ -93,10 +93,14 @@ internal object AndroidUsbProtocol {
         val receivedSequence = input.readLong()
         val size = input.readInt()
         if (magic == FORMAT && receivedSequence == sequence && size == 8) {
-            val width = input.readInt()
+            val encodedWidth = input.readInt()
+            val width = if (gestures == null) encodedWidth else encodedWidth and Int.MAX_VALUE
             val height = input.readInt()
             if ((width == HD_WIDTH && height == HD_HEIGHT) ||
-                (width == LIGHT_WIDTH && height == LIGHT_HEIGHT)) return -height
+                (width == LIGHT_WIDTH && height == LIGHT_HEIGHT)) {
+                if (encodedWidth < 0) gestures?.invoke()
+                return -height
+            }
             throw IOException("Invalid USB video dimensions")
         }
         if (magic != VIDEO || receivedSequence != sequence || size !in 0..buffer.size) {

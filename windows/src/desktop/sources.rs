@@ -269,17 +269,18 @@ fn coordinate(origin: i32, length: u32, fraction: u16) -> i32 {
 
 // A phone can click only its own currently attached Zenden output. The helper
 // never receives input events. Reject cloned, missing and non-16:9 displays.
-pub(super) fn tap(name: [u16; 32], x: u16, y: u16) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    let Ok(mut other) = monitor_names() else {
-        return false;
-    };
+pub(super) fn touch_point(
+    name: [u16; 32],
+    x: u16,
+    y: u16,
+) -> Option<windows::Win32::Foundation::POINT> {
+    let mut other = monitor_names().ok()?;
     if !other.contains(&name) {
-        return false;
+        return None;
     }
     other.retain(|n| *n != name);
     if session_source(1, &other) != Some(name) {
-        return false;
+        return None;
     }
     let mut mode = DEVMODEW {
         dmSize: std::mem::size_of::<DEVMODEW>() as u16,
@@ -291,11 +292,22 @@ pub(super) fn tap(name: [u16; 32], x: u16, y: u16) -> bool {
             || mode.dmPelsWidth == 0
             || mode.dmPelsWidth * 9 != mode.dmPelsHeight * 16
         {
-            return false;
+            return None;
         }
         let pos = mode.Anonymous1.Anonymous2.dmPosition;
-        let px = coordinate(pos.x, mode.dmPelsWidth, x);
-        let py = coordinate(pos.y, mode.dmPelsHeight, y);
+        Some(windows::Win32::Foundation::POINT {
+            x: coordinate(pos.x, mode.dmPelsWidth, x),
+            y: coordinate(pos.y, mode.dmPelsHeight, y),
+        })
+    }
+}
+
+pub(super) fn tap(name: [u16; 32], x: u16, y: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let Some(windows::Win32::Foundation::POINT { x: px, y: py }) = touch_point(name, x, y) else {
+        return false;
+    };
+    unsafe {
         if SetPhysicalCursorPos(px, py).is_err() {
             return false;
         }

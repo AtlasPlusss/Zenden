@@ -243,3 +243,9 @@ detached worktree was observed and left untouched.
   138aa27. Windows capture pacing, CPU conversion, and Android fast decoder
   configuration. The owner authorized restarting their physical USB extension
   to measure the new Windows and Android builds using an animated test window.
+
+## Android viewer and gesture controls — TASK-031/TASK-032
+
+- Master Agent, primary worktree, feature/task-031-phone-viewer from develop
+  ce0bb16; feature/task-032-touch-gestures from viewer commit 0c4c0dd.
+  Viewer layout, reverse quality, and scoped USB touch and mouse input.

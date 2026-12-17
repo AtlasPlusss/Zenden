@@ -98,7 +98,7 @@ impl Paused {
             cursor: self.cursor,
             height: self.height,
             live: false,
-            touch: false,
+            touch: super::touch::Input::default(),
             last_tap: None,
             sample: None,
             metrics: String::new(),
@@ -117,7 +117,7 @@ pub(super) struct Stream {
     pub metrics: String,
     pub live: bool,
     pub height: usize,
-    pub touch: bool,
+    pub touch: super::touch::Input,
     pub last_tap: Option<Instant>,
 }
 
@@ -137,12 +137,27 @@ impl Stream {
         Ok(())
     }
     fn controls(&mut self) -> Result<()> {
+        use super::touch::Mode;
         use crate::live::Control;
+        let gestures = self.codec.touches();
+        if self.live
+            && self.touch.mode != Mode::Off
+            && let Some(output) = self.output
+        {
+            for event in gestures {
+                if !self.touch.apply(output, event) {
+                    self.touch.release();
+                    self.touch.mode = Mode::Off;
+                    break;
+                }
+            }
+        }
         match self.codec.control() {
             Some(Control::Resize(h)) => self.resize(h)?,
             Some(Control::Tap(x, y))
                 if self.live
-                    && self.touch
+                    && self.touch.mode == Mode::Mouse
+                    && !self.target.gestures()
                     && self
                         .last_tap
                         .is_none_or(|t| t.elapsed() >= Duration::from_millis(120)) =>
@@ -150,7 +165,7 @@ impl Stream {
                 if let Some(name) = self.output {
                     self.last_tap = Some(Instant::now());
                     if !sources::tap(name, x, y) {
-                        self.touch = false;
+                        self.touch.mode = Mode::Off;
                     }
                 }
             }
@@ -444,14 +459,14 @@ impl Graph {
         let mut failure = None;
         let mut lost_pairings = Vec::new();
         self.streams.retain(|&slot, stream| {
-            let prior = (stream.live, stream.height, stream.touch);
+            let prior = (stream.live, stream.height, stream.touch.mode);
             let result = stream.poll().and_then(|active| {
                 if active {
                     stream.controls()?;
                 }
                 Ok(active)
             });
-            changed |= prior != (stream.live, stream.height, stream.touch);
+            changed |= prior != (stream.live, stream.height, stream.touch.mode);
             if matches!(result, Ok(true)) {
                 return true;
             }

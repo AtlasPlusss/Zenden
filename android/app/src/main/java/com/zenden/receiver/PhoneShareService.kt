@@ -140,7 +140,7 @@ internal class PhoneShareService : Service() {
             if (wifi == null) listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
             listener.soTimeout = 200
             wifi?.startDiscovery()
-            val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = 6 or 64) else null
+            val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = (6 or 64).toByte()) else null
             usb.use { pairing ->
                 val deadline = System.nanoTime() + 90_000_000_000L
                 while (!stopped && System.nanoTime() < deadline && wifi?.expired()!=true) {

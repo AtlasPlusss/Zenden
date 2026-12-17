@@ -141,6 +141,24 @@ bytes. Opcode 3 carries consecutive big-endian u16 fractions for X and Y. Window
 checks the active output and explicit touch consent before applying a left click.
 No input is handled by the elevated display helper.
 
+### Expanded phone viewer and USB gestures
+
+Phone share capability bit 6 adds ZDA8. Its HMAC roles are
+`receiver-phone-control` and `sender-phone-control`. After authentication the
+host can write byte `1` for full quality or `2` for reduced quality. Android
+reuses the projection display and announces changed dimensions with ZDR1. Wi-Fi
+negotiates the same handshake over pinned TLS and can fall back to ZDA5.
+
+The USB receiver advertises gestures as capability bit 7. An interactive host
+that supports gestures sets bit 31 of the first `ZDR1` width and subsequent
+format widths. Android masks it before checking geometry. It sends contacts in
+the existing authenticated five-byte control lane only after seeing this bit.
+Opcodes 16–17 start contacts, 18–19 move them, and 20–21 release them. Bit zero
+selects contact 0 or 1. The remaining bytes carry two big-endian normalized
+unsigned 16-bit coordinates. Opcode 22 with four zeros cancels all contacts.
+The host enables input explicitly per assigned USB extension. It cancels stale
+or overflowing contact queues and releases injected input when a session ends.
+
 ## Local Wi-Fi
 
 Android listens on its private Wi-Fi IPv4 address at TCP 7802 only after an

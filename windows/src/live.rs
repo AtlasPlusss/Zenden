@@ -20,6 +20,7 @@ type Frame = (Image, Instant);
 #[derive(Default)]
 struct Queue {
     control: Option<(Control, Instant)>,
+    touches: VecDeque<(Touch, Instant)>,
     height: Option<usize>,
     phone_quality: Option<bool>,
     phone_controls: bool,
@@ -38,6 +39,24 @@ type Mailbox = (Mutex<Queue>, Condvar);
 pub(crate) enum Control {
     Resize(usize),
     Tap(u16, u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Touch {
+    Contact {
+        slot: usize,
+        phase: Phase,
+        x: u16,
+        y: u16,
+    },
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Down,
+    Move,
+    Up,
 }
 enum Input {
     Frame(Frame, u64),
@@ -85,7 +104,7 @@ impl Worker {
                 if target.interactive()
                     && let Some(settings) = target.video_settings()
                 {
-                    return interactive_session(mailbox, stream, settings);
+                    return interactive_session(mailbox, stream, settings, target.gestures());
                 }
                 let stream = BufWriter::with_capacity(128 * 1024, stream);
                 let heartbeat = Some(Duration::from_millis(750));
@@ -124,6 +143,23 @@ impl Worker {
             .take()
             .filter(|(_, when)| when.elapsed() < Duration::from_millis(350))
             .map(|(command, _)| command)
+    }
+
+    pub(crate) fn touches(&self) -> VecDeque<Touch> {
+        self.mailbox
+            .0
+            .lock()
+            .map(|mut queue| {
+                let touches = std::mem::take(&mut queue.touches);
+                if touches
+                    .front()
+                    .is_some_and(|(_, when)| when.elapsed() > Duration::from_millis(350))
+                {
+                    return VecDeque::from([Touch::Cancel]);
+                }
+                touches.into_iter().map(|(touch, _)| touch).collect()
+            })
+            .unwrap_or_default()
     }
     pub(crate) fn resize(&self, height: usize) -> Result<()> {
         self.mailbox
@@ -409,10 +445,27 @@ fn control_record(packet: [u8; 5]) -> Option<Control> {
     }
 }
 
+fn touch_record([opcode, a, b, c, d]: [u8; 5]) -> Option<Touch> {
+    let phase = match opcode {
+        16..=17 => Phase::Down,
+        18..=19 => Phase::Move,
+        20..=21 => Phase::Up,
+        22 if [a, b, c, d] == [0; 4] => return Some(Touch::Cancel),
+        _ => return None,
+    };
+    Some(Touch::Contact {
+        slot: usize::from(opcode & 1),
+        phase,
+        x: u16::from_be_bytes([a, b]),
+        y: u16::from_be_bytes([c, d]),
+    })
+}
+
 fn interactive_session(
     mailbox: &Mailbox,
     stream: std::net::TcpStream,
     settings: Settings,
+    gestures: bool,
 ) -> Result<()> {
     let mut incoming = stream.try_clone()?;
     incoming.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -444,21 +497,26 @@ fn interactive_session(
                         continue;
                     }
                     offset = 0;
-                    let Some(command) = control_record(packet) else {
-                        break;
-                    };
                     let Ok(mut queue) = mailbox.0.lock() else {
                         break;
                     };
                     if queue.stopped {
                         break;
                     }
-                    queue.control = Some((command, Instant::now()));
-                    drop(queue);
-                    thread::sleep(Duration::from_millis(20));
+                    if let Some(command) = control_record(packet) {
+                        queue.control = Some((command, Instant::now()));
+                    } else if gestures && let Some(event) = touch_record(packet) {
+                        if queue.touches.len() >= 64 {
+                            queue.touches.clear();
+                            queue.touches.push_back((Touch::Cancel, Instant::now()));
+                        }
+                        queue.touches.push_back((event, Instant::now()));
+                    } else {
+                        break;
+                    }
                 }
             })?;
-        let result = encode_live(mailbox, &stream, settings);
+        let result = encode_live(mailbox, &stream, settings, gestures);
         finished.store(true, Ordering::Release);
         let _ = stream.shutdown(std::net::Shutdown::Both);
         reader
@@ -478,7 +536,12 @@ fn format_header(sequence: u64, settings: Settings) -> [u8; 24] {
     header
 }
 
-fn encode_live(mailbox: &Mailbox, stream: impl Write, mut settings: Settings) -> Result<()> {
+fn encode_live(
+    mailbox: &Mailbox,
+    stream: impl Write,
+    mut settings: Settings,
+    gestures: bool,
+) -> Result<()> {
     let mut writer = BufWriter::with_capacity(128 * 1024, stream);
     let mut encoder = StreamEncoder::new(settings)?;
     let mut canvas = vec![0; HD_WIDTH * HD_HEIGHT * 4];
@@ -542,7 +605,11 @@ fn encode_live(mailbox: &Mailbox, stream: impl Write, mut settings: Settings) ->
             HD_MAX_FRAME,
         )?;
         if announce {
-            writer.write_all(&format_header(sequence, settings))?;
+            let mut header = format_header(sequence, settings);
+            if gestures {
+                header[16] |= 0x80;
+            }
+            writer.write_all(&header)?;
             announce = false;
         }
         private_pipe::write_frame(&mut writer, sequence, &unit, HD_MAX_FRAME)?;
@@ -778,6 +845,68 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn accepts_only_two_contacts_and_valid_touch_transitions() {
+        assert_eq!(
+            touch_record([16, 0, 5, 255, 255]),
+            Some(Touch::Contact {
+                slot: 0,
+                phase: Phase::Down,
+                x: 5,
+                y: 65535
+            })
+        );
+        assert_eq!(
+            touch_record([19, 0, 0, 0, 0]),
+            Some(Touch::Contact {
+                slot: 1,
+                phase: Phase::Move,
+                x: 0,
+                y: 0
+            })
+        );
+        assert_eq!(
+            touch_record([21, 0, 0, 0, 0]),
+            Some(Touch::Contact {
+                slot: 1,
+                phase: Phase::Up,
+                x: 0,
+                y: 0
+            })
+        );
+        assert_eq!(touch_record([22, 0, 0, 0, 0]), Some(Touch::Cancel));
+        assert_eq!(touch_record([22, 0, 1, 0, 0]), None);
+        assert_eq!(touch_record([23, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn phone_quality_command_uses_the_same_video_connection() -> Result<()> {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut phone = TcpStream::connect(listener.local_addr()?)?;
+        phone.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (desktop, _) = listener.accept()?;
+        let header = [0, 0, 2, 208, 0, 0, 5, 0];
+        let worker = Worker::spawn(
+            move |mailbox| {
+                mailbox.0.lock().unwrap().phone_controls = true;
+                decode_phone(mailbox, desktop, header, true, true)
+            },
+            None,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !worker.phone_quality(Some(true)) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        private_pipe::write_heartbeat(&mut phone, 0)?;
+        let mut command = [0];
+        phone.read_exact(&mut command)?;
+        assert_eq!(command, [2]);
+        drop(phone);
+        Ok(())
+    }
+
+    #[test]
     fn directly_converts_full_size_frames_with_separate_chroma_blocks() {
         let red = [0, 0, 255, 255];
         let blue = [255, 0, 0, 255];
@@ -839,7 +968,7 @@ mod tests {
         client.set_read_timeout(Some(Duration::from_secs(6)))?;
         let (server, _) = listener.accept()?;
         let worker = Worker::spawn(
-            move |m| interactive_session(m, server, SMOOTH_SETTINGS),
+            move |m| interactive_session(m, server, SMOOTH_SETTINGS, false),
             None,
         )?;
         worker.offer((

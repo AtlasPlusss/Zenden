@@ -27,6 +27,17 @@ Wi-Fi uses a local IPv4 connection. Network isolation on guest Wi-Fi can prevent
 connection. The initial Wi-Fi profile is 720p at up to 30 fps from Windows.
 Live resolution switching and taps use USB.
 
+When extending over USB, open **Toque** on the selected Windows display.
+**Mover y arrastrar el ratón** uses the system cursor. **Táctil independiente**
+sends up to two Windows touch contacts so apps with touch support can scroll
+or pinch while the physical mouse is used elsewhere. Double-tap the video in
+Android to open playback controls, including when touch is enabled.
+
+When the phone shares its own screen, the semicircular **⋯** under its Windows
+preview expands the video and hides the side panels when first clicked. In the
+expanded view it opens the quality and Stop options. Both view sizes keep the
+whole portrait or landscape image.
+
 ## Use one Android device as a Windows display over USB
 
 1. Install the debug APK on Android. Connect by USB, enable USB debugging,

@@ -243,3 +243,26 @@ the final 720p USB test submitted 58–59 fps to the Android surface while Windo
 sent 56–61 fps. Switching to 540p in the same session submitted 59–60 fps across
 another five samples. The pattern averaged 60.2–60.3 fps. These are short
 synthetic runs through the real extended desktop, sender, USB, and receiver.
+
+TASK-031 and TASK-032 add the expandable Android viewer, a reverse quality
+request over USB and encrypted Wi-Fi, and two explicit USB input modes for
+assigned extended outputs. In an Android emulator over the ADB transport the
+portrait viewer expanded from 528 × 456 to 1920 × 1051, changed its stream from
+720 × 1280 to 528 × 960, and returned to the map on Stop. On a physical SM-T500
+over USB, a Windows fixture received mouse-button drag events, a native tap,
+and two independent touch contacts during a pinch. The touch injector now
+restores a mouse cursor jump only when it matches an injected contact. In a
+concurrent movement test the cursor retained all 26 sampled positions while
+the injected contacts reached the fixture. Physical phone sharing, reverse
+quality over Wi-Fi, and simultaneous gestures from multiple tablets remain
+unverified.
+
+Android playback uses a double tap to open its controls in every input mode.
+The initial press stays local until Android recognizes a single tap, a drag,
+or a second contact. In the Windows phone viewer the first click on the
+semicircle expands the video over the workspace side panels. In the expanded
+view the same control opens the session options. A physical SM-T500 played an
+authenticated USB test pattern and opened the controls on a double tap without
+sending a click. A subsequent single tap emitted one down and one up. An Android
+emulator confirmed the Windows viewer expanded on the first click and restored
+its side panels from the menu while playback continued.
