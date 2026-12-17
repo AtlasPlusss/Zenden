@@ -207,9 +207,14 @@ emulator receiver is a parallel interoperability diagnostic.
 
 ## TASK-027 — Switch USB and Wi-Fi in the device map
 
-- P1, IN_REVIEW. Master Agent, feature/task-027-transport-map based on TASK-026.
+- P1, MERGED. Master Agent, feature/task-027-transport-map based on TASK-026.
 - Show a labeled connection toggle above the map and refresh the selected
   transport every ten seconds. Pair discovered Android phones from their nodes.
+
+## TASK-028 — Enable Android Keystore signing for Wi-Fi TLS
+
+- P1, IN_REVIEW. Master Agent, fix/task-028-wifi-keystore from develop 8d93f0a.
+- Accept a physical Android upgrade, discovery, approval and forward playback.
 
 ## Parallelism and ownership
 

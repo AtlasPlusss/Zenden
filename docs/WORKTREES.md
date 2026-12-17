@@ -225,3 +225,8 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, feature/task-027-transport-map stacked on
   TASK-026 while PR #22 is open. Windows map, Android pairing instructions and docs.
+
+## Wi-Fi Keystore compatibility — TASK-028
+
+- Master Agent, primary worktree, fix/task-028-wifi-keystore from develop
+  8d93f0a. Android TLS identity authorizations and physical-device validation.

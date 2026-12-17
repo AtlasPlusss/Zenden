@@ -212,3 +212,12 @@ TASK-027 filters the Windows map by the selected transport and refreshes
 USB or Wi-Fi discovery every ten seconds when the map can accept updates.
 Wi-Fi requests run from the device node. Switching the filter leaves active
 streams alone. Physical Wi-Fi discovery and media remain to be verified.
+
+TASK-028 reproduced the Wi-Fi failure with a physical Samsung SM-A366E.
+Windows discovered it, but Android Keystore rejected Conscrypt TLS signing
+with INCOMPATIBLE_DIGEST because NONEwithECDSA was outside the original key
+authorizations. The app uses a new Android Keystore alias authorizing raw ECDSA
+for the hashed TLS transcript and SHA-256 for certificate signing. Upgrading the
+APK in place resolved discovery, TLS, confirmation, and forward playback. A
+Windows probe using the app transport sent 45 synthetic 720p AVC frames and
+Android reported rendering Windows video. The display topology was untouched.
