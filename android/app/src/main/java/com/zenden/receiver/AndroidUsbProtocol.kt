@@ -24,6 +24,7 @@ internal object AndroidUsbProtocol {
     private const val HELLO_PHONE_RESIZE = 0x5a444135 // ZDA5
     private const val HELLO_FAST = 0x5a444136 // ZDA6
     private const val HELLO_FAST_LIGHT = 0x5a444137 // ZDA7
+    private const val HELLO_PHONE_CONTROL = 0x5a444138 // ZDA8
     private const val VIDEO = 0x5a445031 // ZDP1
     private const val FORMAT = 0x5a445231 // ZDR1
     private val random = SecureRandom()
@@ -31,10 +32,10 @@ internal object AndroidUsbProtocol {
     fun newKey(): ByteArray = ByteArray(16).also(random::nextBytes)
 
     enum class Mode(val suffix: String) {
-        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), FAST("-fast"), FAST_LIGHT("-fast-light"), PHONE("-phone"), PHONE_RESIZE("-phone-resize");
+        LEGACY(""), HD("-hd"), SMOOTH("-smooth"), FAST("-fast"), FAST_LIGHT("-fast-light"), PHONE("-phone"), PHONE_RESIZE("-phone-resize"), PHONE_CONTROL("-phone-control");
 
         val isFast: Boolean get() = this == FAST || this == FAST_LIGHT
-        val isPhone: Boolean get() = this == PHONE || this == PHONE_RESIZE
+        val isPhone: Boolean get() = this == PHONE || this == PHONE_RESIZE || this == PHONE_CONTROL
     }
 
     fun authenticate(input: DataInputStream, output: OutputStream, key: ByteArray, sendPhone: Boolean = false): Mode {
@@ -46,6 +47,7 @@ internal object AndroidUsbProtocol {
             HELLO_FAST_LIGHT -> Mode.FAST_LIGHT
             HELLO_PHONE -> Mode.PHONE
             HELLO_PHONE_RESIZE -> Mode.PHONE_RESIZE
+            HELLO_PHONE_CONTROL -> Mode.PHONE_CONTROL
             else -> throw IOException("Invalid USB handshake")
         }
         if (mode.isPhone != sendPhone) throw IOException("USB stream direction unavailable")

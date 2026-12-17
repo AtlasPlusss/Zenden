@@ -21,6 +21,8 @@ type Frame = (Image, Instant);
 struct Queue {
     control: Option<(Control, Instant)>,
     height: Option<usize>,
+    phone_quality: Option<bool>,
+    phone_controls: bool,
     input: Option<Frame>,
     output: Option<Frame>,
     replaced: u64,
@@ -134,25 +136,57 @@ impl Worker {
     pub(crate) fn start_phone(target: android_usb::Target) -> Result<Self> {
         Self::spawn(
             move |mailbox| {
-                fn receive(mailbox: &Mailbox, mut stream: impl Read, resizes: bool) -> Result<()> {
+                fn receive(
+                    mailbox: &Mailbox,
+                    mut stream: impl Read + Write,
+                    target: android_usb::Target,
+                ) -> Result<()> {
                     let mut header = [0; 8];
                     stream.read_exact(&mut header)?;
-                    decode_phone(mailbox, stream, header, resizes)
+                    mailbox
+                        .0
+                        .lock()
+                        .map_err(|_| failure("Codec queue failed"))?
+                        .phone_controls = target.phone_controls();
+                    decode_phone(
+                        mailbox,
+                        stream,
+                        header,
+                        target.phone_resizes(),
+                        target.phone_controls(),
+                    )
                 }
                 if target.is_wifi() {
-                    let stream = target.connect_wifi()?;
+                    let (stream, target) = match target.connect_wifi() {
+                        Ok(stream) => (stream, target),
+                        Err(_) if target.phone_controls() => {
+                            let legacy = target.legacy_phone();
+                            (legacy.connect_wifi()?, legacy)
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if !register_wifi_cancellation(mailbox, &stream)? {
                         return Ok(());
                     }
-                    receive(mailbox, stream, true).map_err(|error| {
+                    receive(mailbox, stream, target).map_err(|error| {
                         wifi_stream_error(error, "El teléfono dejó de compartir por Wi-Fi.")
                     })
                 } else {
-                    receive(mailbox, target.connect()?, target.phone_resizes())
+                    receive(mailbox, target.connect()?, target)
                 }
             },
             None,
         )
+    }
+
+    pub(crate) fn phone_quality(&self, lower: Option<bool>) -> bool {
+        let Ok(mut queue) = self.mailbox.0.lock() else {
+            return false;
+        };
+        if queue.phone_controls && lower.is_some() {
+            queue.phone_quality = lower;
+        }
+        queue.phone_controls
     }
 
     pub(crate) fn start_child() -> Result<Self> {
@@ -612,9 +646,10 @@ fn phone_settings(header: [u8; 8]) -> Result<Settings> {
 
 fn decode_phone(
     mailbox: &Mailbox,
-    mut reader: impl Read,
+    mut reader: impl Read + Write,
     header: [u8; 8],
     resizes: bool,
+    controls: bool,
 ) -> Result<()> {
     use crate::codec::{StreamDecoder, convert_nv12_sized};
     use private_pipe::Record;
@@ -623,13 +658,20 @@ fn decode_phone(
     let mut sequence = 0;
     let mut bytes = Vec::new();
     loop {
-        if mailbox
-            .0
-            .lock()
-            .map_err(|_| failure("Codec queue failed"))?
-            .stopped
         {
-            return Ok(());
+            let mut queue = mailbox
+                .0
+                .lock()
+                .map_err(|_| failure("Codec queue failed"))?;
+            if queue.stopped {
+                return Ok(());
+            }
+            let quality = queue.phone_quality.take();
+            drop(queue);
+            if controls && let Some(lower) = quality {
+                reader.write_all(&[if lower { 2 } else { 1 }])?;
+                reader.flush()?;
+            }
         }
         let record =
             private_pipe::read_record(&mut reader, sequence, &mut bytes, HD_MAX_FRAME, resizes)?;

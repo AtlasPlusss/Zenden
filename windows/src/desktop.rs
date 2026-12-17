@@ -48,6 +48,7 @@ const TOUCH: usize = 118;
 const VIDEO_CURSOR: usize = 114;
 const SOURCE_LIST: usize = 115;
 const METRICS: usize = 116;
+const PHONE_MENU: usize = 121;
 const COMMAND: u32 = WM_APP + 1;
 const DISPLAY_CHANGED: u32 = WM_APP + 2;
 const TIMER: usize = 1;
@@ -392,6 +393,9 @@ struct Window {
     status: HWND,
     metrics: HWND,
     preview: HWND,
+    phone_menu: HWND,
+    phone_expanded: bool,
+    phone_lower: bool,
     state: State,
     retiring: Option<JoinHandle<()>>,
     last_paint_ms: Option<u128>,
@@ -401,6 +405,9 @@ struct Window {
 
 impl Window {
     fn command(&mut self, command: usize) -> Result<()> {
+        if command == PHONE_MENU && matches!(self.state, State::Receiving(..)) {
+            return self.phone_options();
+        }
         if command == STOP {
             if let Some(setup) = self.usb_setup.as_mut()
                 && let Some(slot) = setup.graph.selected
@@ -1170,6 +1177,14 @@ impl Window {
     }
 
     fn stop(&mut self, status: &str) {
+        if self.phone_expanded {
+            self.phone_expanded = false;
+            // Restore the same workspace window after the video closes.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+        }
+        self.phone_lower = false;
         self.show_preview(None);
         self.last_paint_ms = None;
         self.set_metrics("");
@@ -1218,6 +1233,114 @@ impl Window {
         PREVIEW.with(|current| current.replace(image.map(|(image, time)| (image, Some(time)))));
         // This child HWND belongs to the UI thread. The next paint draws its owned image.
         let _ = unsafe { InvalidateRect(Some(self.preview), None, false) };
+    }
+
+    fn phone_options(&mut self) -> Result<()> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        let State::Receiving(codec) = &self.state else {
+            return Ok(());
+        };
+        let mut anchor = POINT::default();
+        // The menu and both windows belong to this UI thread.
+        let choice = unsafe {
+            let menu = CreatePopupMenu()?;
+            let result = (|| -> Result<i32> {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    1,
+                    if self.phone_expanded {
+                        w!("Volver al mapa")
+                    } else {
+                        w!("Ampliar vídeo")
+                    },
+                )?;
+                if codec.phone_quality(None) {
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        2,
+                        if self.phone_lower {
+                            w!("Resolución: alta")
+                        } else {
+                            w!("Resolución: ligera")
+                        },
+                    )?;
+                }
+                AppendMenuW(menu, MF_STRING, 3, w!("Terminar transmisión"))?;
+                let _ = ClientToScreen(self.phone_menu, &mut anchor);
+                Ok(TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN,
+                    anchor.x,
+                    anchor.y,
+                    None,
+                    self.hwnd,
+                    None,
+                )
+                .0)
+            })();
+            let _ = DestroyMenu(menu);
+            result?
+        };
+        match choice {
+            1 => {
+                self.phone_expanded = !self.phone_expanded;
+                unsafe {
+                    let _ = ShowWindow(
+                        self.hwnd,
+                        if self.phone_expanded {
+                            SW_MAXIMIZE
+                        } else {
+                            SW_RESTORE
+                        },
+                    );
+                }
+                self.layout_phone_preview();
+            }
+            2 => {
+                let lower = !self.phone_lower;
+                if codec.phone_quality(Some(lower)) {
+                    self.phone_lower = lower;
+                }
+            }
+            3 => self.stop("Transmisión terminada."),
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn layout_phone_preview(&self) {
+        let (mut x, mut y, mut width, mut height) = (184, 86, 528, 456);
+        // The overlay occupies the client area only when the video is expanded.
+        unsafe {
+            if self.phone_expanded {
+                let mut client = RECT::default();
+                if GetClientRect(self.hwnd, &mut client).is_ok() {
+                    (x, y, width, height) = (0, 0, client.right, client.bottom);
+                }
+            }
+            let _ = SetWindowPos(
+                self.preview,
+                Some(HWND_TOP),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                self.phone_menu,
+                Some(HWND_TOP),
+                x + (width - 62) / 2,
+                y + height - 29,
+                62,
+                29,
+                SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(self.preview), None, false);
+        }
     }
 
     fn status(&self, text: &str) {
@@ -1362,8 +1485,12 @@ impl Window {
                     (setup.share_window, sharing),
                     (setup.share_display, sharing),
                     (self.preview, viewing),
+                    (self.phone_menu, viewing),
                 ] {
                     let _ = ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE });
+                }
+                if viewing {
+                    self.layout_phone_preview();
                 }
                 let show_map = !setup.settings && !choosing && !viewing;
                 let unlocked = !connecting && setup.forward.is_none() && !waiting;
@@ -1653,6 +1780,16 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                 0 => return Ok(()),
                 _ => {}
             }
+            if matches!(window.state, State::Receiving(..))
+                && window.phone_expanded
+                && message.message == WM_KEYDOWN
+                && message.wParam.0 == 27
+            {
+                window.phone_expanded = false;
+                let _ = ShowWindow(window.hwnd, SW_RESTORE);
+                window.layout_phone_preview();
+                continue;
+            }
             if window.usb_setup.is_some()
                 && message.message == WM_KEYDOWN
                 && IsDialogMessageW(window.hwnd, &message).as_bool()
@@ -1856,6 +1993,25 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             Some(instance),
             None,
         )?;
+        let phone_menu = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            w!("⋯"),
+            WS_CHILD | WS_TABSTOP,
+            0,
+            0,
+            62,
+            29,
+            Some(hwnd),
+            Some(HMENU(PHONE_MENU as *mut _)),
+            Some(instance),
+            None,
+        )?;
+        use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn};
+        let region = CreateEllipticRgn(0, 0, 62, 58);
+        if !region.is_invalid() && SetWindowRgn(phone_menu, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
         let metrics = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -1878,6 +2034,9 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             status,
             metrics,
             preview,
+            phone_menu,
+            phone_expanded: false,
+            phone_lower: false,
             state: State::Idle,
             retiring: None,
             last_paint_ms: None,
@@ -2024,6 +2183,7 @@ extern "system" fn window_proc(
                                 | VIDEO_CURSOR
                                 | RESOLUTION
                                 | TOUCH
+                                | PHONE_MENU
                     ) =>
             {
                 // Queue the action so opening the picker cannot reenter application state.

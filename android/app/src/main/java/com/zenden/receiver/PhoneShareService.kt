@@ -39,12 +39,13 @@ internal class PhoneShareService : Service() {
     @Volatile private var capturedSize: VideoSize? = null
 
     private data class VideoSize(val width: Int, val height: Int) {
-        fun fit(): VideoSize {
+        fun fit(lower: Boolean): VideoSize {
             val portrait = width < height
             val maxWidth = if (portrait) AndroidUsbProtocol.HD_HEIGHT else AndroidUsbProtocol.HD_WIDTH
             val maxHeight = if (portrait) AndroidUsbProtocol.HD_WIDTH else AndroidUsbProtocol.HD_HEIGHT
             val scale = minOf(maxWidth.toDouble() / width, maxHeight.toDouble() / height)
-            return VideoSize(aligned(width * scale), aligned(height * scale))
+            val quality = if (lower) 0.75 else 1.0
+            return VideoSize(aligned(width * scale * quality), aligned(height * scale * quality))
         }
 
         private fun aligned(pixels: Double): Int = (pixels.toInt() / 16 * 16).coerceAtLeast(160)
@@ -139,7 +140,7 @@ internal class PhoneShareService : Service() {
             if (wifi == null) listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AndroidUsbProtocol.PORT), 1)
             listener.soTimeout = 200
             wifi?.startDiscovery()
-            val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = 6) else null
+            val usb = if (wifi == null) UsbPairing.open(cacheDir, capability = 6 or 64) else null
             usb.use { pairing ->
                 val deadline = System.nanoTime() + 90_000_000_000L
                 while (!stopped && System.nanoTime() < deadline && wifi?.expired()!=true) {
@@ -160,7 +161,25 @@ internal class PhoneShareService : Service() {
                             return@connectionScope
                         }
                         pairing?.consume()
-                        stream(projection, output, mode == AndroidUsbProtocol.Mode.PHONE_RESIZE)
+                        val lower = java.util.concurrent.atomic.AtomicBoolean()
+                        if (mode == AndroidUsbProtocol.Mode.PHONE_CONTROL) {
+                            Thread({
+                                while (!stopped && !socket.isClosed) {
+                                    try {
+                                        when (input.read()) {
+                                            1 -> lower.set(false)
+                                            2 -> lower.set(true)
+                                            else -> break
+                                        }
+                                    } catch (_: SocketTimeoutException) {
+                                        continue
+                                    } catch (_: IOException) {
+                                        break
+                                    }
+                                }
+                            }, "zenden-phone-quality").start()
+                        }
+                        stream(projection, output, mode != AndroidUsbProtocol.Mode.PHONE, lower::get)
                         return
                     }
                 }
@@ -168,12 +187,12 @@ internal class PhoneShareService : Service() {
         }
     }
 
-    private fun displaySize(adaptive: Boolean): VideoSize {
+    private fun displaySize(adaptive: Boolean, lower: Boolean): VideoSize {
         if (adaptive) {
-            capturedSize?.let { return it.fit() }
+            capturedSize?.let { return it.fit(lower) }
             val metrics = resources.displayMetrics
             if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
-                return VideoSize(metrics.widthPixels, metrics.heightPixels).fit()
+                return VideoSize(metrics.widthPixels, metrics.heightPixels).fit(lower)
             }
         }
         return if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -183,13 +202,13 @@ internal class PhoneShareService : Service() {
         }
     }
 
-    private fun stream(projection: MediaProjection, output: DataOutputStream, adaptive: Boolean) {
+    private fun stream(projection: MediaProjection, output: DataOutputStream, adaptive: Boolean, lower: () -> Boolean) {
         var display: VirtualDisplay? = null
         var sequence = 0L
         var first = true
         try {
             while (!stopped) {
-                val size = displaySize(adaptive)
+                val size = displaySize(adaptive, lower())
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
@@ -227,7 +246,7 @@ internal class PhoneShareService : Service() {
                             AndroidUsbProtocol.writeFormat(output, sequence, size.width, size.height)
                         }
                         sequence = sendUnits(encoder, output, sequence) {
-                            adaptive && displaySize(adaptive) != size
+                            adaptive && displaySize(adaptive, lower()) != size
                         }
                     } finally {
                         display?.surface = null
