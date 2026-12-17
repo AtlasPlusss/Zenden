@@ -228,6 +228,10 @@ internal class ReceiverSession(
         format.setByteBuffer("csd-0", ByteBuffer.wrap(first.sps))
         format.setByteBuffer("csd-1", ByteBuffer.wrap(first.pps))
         if (usbKey != null) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        if (mode.isFast) {
+            format.setFloat(MediaFormat.KEY_OPERATING_RATE, 60f)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        }
 
         val decoder = if (mode.isFast) {
             val name = (if (light) lightFastDecoder else hdFastDecoder)
@@ -239,6 +243,7 @@ internal class ReceiverSession(
         var rendered = 0
         var rateStart = 0L
         var rateFrames = 0
+        var rateInputs = 0
         val info = MediaCodec.BufferInfo()
         try {
             decoder.configure(format, surface, null, 0)
@@ -266,9 +271,10 @@ internal class ReceiverSession(
                                 rateFrames++
                                 val elapsed = now - rateStart
                                 if (elapsed >= 2_000_000_000L) {
-                                    Log.d(TAG, "USB 60 profile: ${rateFrames * 1_000_000_000L / elapsed} fps submitted to surface")
+                                    Log.d(TAG, "USB 60 profile: ${rateFrames * 1_000_000_000L / elapsed} fps submitted to surface, ${rateInputs * 1_000_000_000L / elapsed} fps queued to decoder")
                                     rateStart = now
                                     rateFrames = 0
+                                    rateInputs = 0
                                 }
                             }
                         }
@@ -307,6 +313,7 @@ internal class ReceiverSession(
                 }
                 if (size > 0) {
                     queue(buffer, size, sequence - start)
+                    rateInputs++
                     sequence++
                 }
                 drain(if (mode.isFast) 3_000 else 10_000)

@@ -498,11 +498,9 @@ fn encode_live(mailbox: &Mailbox, stream: impl Write, mut settings: Settings) ->
         let pixels = &mut canvas[..len * 4];
         let bytes = &mut nv12[..len * 3 / 2];
         if settings.height == HD_HEIGHT {
-            fit::<HD_WIDTH, HD_HEIGHT>(image, pixels);
-            convert_bgra::<HD_WIDTH, HD_HEIGHT>(pixels, bytes);
+            convert_live_frame::<HD_WIDTH, HD_HEIGHT>(image, pixels, bytes);
         } else {
-            fit::<LIGHT_WIDTH, LIGHT_HEIGHT>(image, pixels);
-            convert_bgra::<LIGHT_WIDTH, LIGHT_HEIGHT>(pixels, bytes);
+            convert_live_frame::<LIGHT_WIDTH, LIGHT_HEIGHT>(image, pixels, bytes);
         }
         let unit = encoder.push(
             bytes,
@@ -522,6 +520,20 @@ fn encode_live(mailbox: &Mailbox, stream: impl Write, mut settings: Settings) ->
             .map_err(|_| failure("USB queue failed"))?
             .sent = sequence;
     }
+}
+
+fn convert_live_frame<const W: usize, const H: usize>(
+    image: &Image,
+    canvas: &mut [u8],
+    nv12: &mut [u8],
+) {
+    let pixels: &[u8] = if image.width == W && image.height == H {
+        &image.pixels
+    } else {
+        fit::<W, H>(image, canvas);
+        canvas
+    };
+    convert_bgra::<W, H>(pixels, nv12);
 }
 
 // Frames already in the readback queue can have the previous profile's bounds.
@@ -722,6 +734,24 @@ fn to_bgra(nv12: &[u8]) -> Image {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn directly_converts_full_size_frames_with_separate_chroma_blocks() {
+        let red = [0, 0, 255, 255];
+        let blue = [255, 0, 0, 255];
+        let black = [0, 0, 0, 255];
+        let white = [255, 255, 255, 255];
+        let image = Image {
+            width: 4,
+            height: 2,
+            pixels: [red, red, blue, blue, red, black, blue, white].concat(),
+        };
+        let mut canvas = [33; 32];
+        let mut nv12 = [0; 12];
+        convert_live_frame::<4, 2>(&image, &mut canvas, &mut nv12);
+        assert_eq!(canvas, [33; 32]);
+        assert_eq!(nv12, [63, 63, 32, 32, 63, 16, 32, 235, 109, 212, 212, 121]);
+    }
 
     #[test]
     fn stopping_wifi_worker_unblocks_a_pending_read() -> Result<()> {

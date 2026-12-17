@@ -1,7 +1,7 @@
 use crate::preview::{Image, Readback};
 use std::sync::{Arc, Mutex, TryLockError};
-use std::time::Instant;
-use windows::Foundation::TypedEventHandler;
+use std::time::{Duration, Instant};
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -169,6 +169,14 @@ impl Capture {
         if !cursor {
             capture.session.SetIsCursorCaptureEnabled(false)?;
         }
+        if profile.interval < Duration::from_millis(20) {
+            // The default WGC interval can skip a 60 Hz present when compositor
+            // timing jitters. Our readback still caps the configured stream rate.
+            // Older Windows builds lack this property and keep their default.
+            let _ = capture
+                .session
+                .SetMinUpdateInterval(TimeSpan { Duration: 0 });
+        }
         capture.session.StartCapture()?;
         Ok(capture)
     }
@@ -266,10 +274,9 @@ fn receive_frame(
         {
             sink(preview)?;
         }
-        state.preview.offer(&frame)?;
-        state
-            .samples
-            .publish(frame.SystemRelativeTime()?.Duration, arrived);
+        let timestamp = frame.SystemRelativeTime()?.Duration;
+        state.preview.offer(&frame, timestamp, arrived)?;
+        state.samples.publish(timestamp, arrived);
         Ok(None)
     })();
     frame.Close()?;

@@ -231,3 +231,15 @@ A Windows window fixture verifies that stopping a Wi-Fi preview clears its
 selection credentials and restores the USB switch during discovery. A loopback
 test verifies that cancellation releases a blocked Windows Wi-Fi read.
 Physical reverse playback and virtual-display teardown were not exercised.
+
+TASK-030 observed 24–30 fps submitted to the SM-T500 surface on the existing
+USB 60 fps profile. The virtual monitor was already at 1280 × 720 and 60 Hz.
+An independent 60 Hz pattern measured 46–51 Windows capture fps with the default
+16 ms capture floor and 57–60 fps after removing it. Zenden keeps its own copy
+cadence based on presentation timestamps and skips an intermediate image copy at
+matching resolutions. Android requests a real-time decoder operating rate of 60
+for the fast profiles. On the physical SM-T500 across five two-second samples,
+the final 720p USB test submitted 58–59 fps to the Android surface while Windows
+sent 56–61 fps. Switching to 540p in the same session submitted 59–60 fps across
+another five samples. The pattern averaged 60.2–60.3 fps. These are short
+synthetic runs through the real extended desktop, sender, USB, and receiver.

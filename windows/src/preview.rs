@@ -35,7 +35,7 @@ pub(crate) struct Readback {
     staging: Option<ID3D11Texture2D>,
     size: SizeInt32,
     pending: Option<Instant>,
-    next_copy: Instant,
+    next_copy: Option<Duration>,
     profile: Profile,
 }
 
@@ -52,7 +52,7 @@ impl Readback {
             staging: None,
             size,
             pending: None,
-            next_copy: Instant::now(),
+            next_copy: None,
             profile,
         })
     }
@@ -65,32 +65,29 @@ impl Readback {
         self.staging = None;
         self.size = size;
         self.pending = None;
-        self.next_copy = Instant::now();
+        self.next_copy = None;
     }
 
-    pub(crate) fn offer(&mut self, frame: &Direct3D11CaptureFrame) -> Result<()> {
-        let now = Instant::now();
-        let interval = self.profile.interval;
-        let jitter = if interval < Duration::from_millis(20) {
-            // Allow small present-time jitter on a nominal 60 Hz source.
-            Duration::from_millis(1)
-        } else {
-            Duration::ZERO
-        };
-        if self.pending.is_some() || now + jitter < self.next_copy {
+    pub(crate) fn offer(
+        &mut self,
+        frame: &Direct3D11CaptureFrame,
+        timestamp: i64,
+        arrived: Instant,
+    ) -> Result<()> {
+        // Frame callbacks can wake late or in bursts. Pace the copies by the
+        // source presentation time instead of the callback arrival time.
+        let presented = Duration::from_nanos((timestamp.max(0) as u64).saturating_mul(100));
+        if self.pending.is_some() {
             return Ok(());
         }
+        let Some(next_copy) = advance_copy(self.next_copy, presented, self.profile.interval) else {
+            return Ok(());
+        };
         let access = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?;
         // The frame keeps the source surface alive through the copy submission.
         let texture = unsafe { access.GetInterface::<ID3D11Texture2D>()? };
-        self.submit(&texture, now)?;
-        // Preserve the sampling cadence through small compositor timing variations.
-        // After a long pause, resume at the current frame without catching up.
-        self.next_copy = if now.saturating_duration_since(self.next_copy) >= interval {
-            now + interval
-        } else {
-            self.next_copy + interval
-        };
+        self.submit(&texture, arrived)?;
+        self.next_copy = Some(next_copy);
         Ok(())
     }
 
@@ -188,6 +185,28 @@ impl Readback {
     }
 }
 
+fn advance_copy(
+    next: Option<Duration>,
+    presented: Duration,
+    interval: Duration,
+) -> Option<Duration> {
+    let next = next.unwrap_or(presented);
+    let jitter = if interval < Duration::from_millis(20) {
+        Duration::from_millis(1)
+    } else {
+        Duration::ZERO
+    };
+    if presented + jitter < next {
+        return None;
+    }
+    // Resume at the current frame after a pause without trying to catch up.
+    Some(if presented.saturating_sub(next) >= interval {
+        presented + interval
+    } else {
+        next + interval
+    })
+}
+
 fn downsample(
     source: &[u8],
     width: usize,
@@ -234,6 +253,25 @@ fn downsample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retains_nominal_sixty_hz_with_presentation_jitter() {
+        let interval = Duration::from_nanos(1_000_000_000 / 60);
+        let mut next = None;
+        for i in 0..120 {
+            // 59.94 Hz with alternating early and late presentation times.
+            let offset = if i % 2 == 0 { 0 } else { 750_000 };
+            let timestamp = Duration::from_nanos(i * 16_683_333 - offset);
+            next = Some(advance_copy(next, timestamp, interval).unwrap());
+        }
+        let same_presentation = Duration::from_nanos(119 * 16_683_333 - 750_000);
+        assert!(advance_copy(next, same_presentation, interval).is_none());
+        let resume = Duration::from_secs(4);
+        assert_eq!(
+            advance_copy(next, resume, interval),
+            Some(resume + interval)
+        );
+    }
 
     #[test]
     fn preview_uses_row_pitch_and_preserves_top_down_order() {
