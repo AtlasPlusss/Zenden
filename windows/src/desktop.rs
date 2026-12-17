@@ -51,6 +51,7 @@ const METRICS: usize = 116;
 const PHONE_MENU: usize = 121;
 const COMMAND: u32 = WM_APP + 1;
 const DISPLAY_CHANGED: u32 = WM_APP + 2;
+const PREVIEW_RESIZED: u32 = WM_APP + 3;
 const TIMER: usize = 1;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ mod touch;
 mod usb_theme;
 
 thread_local! {
+    static COMPACT_PHONE: Cell<bool> = const { Cell::new(false) };
     // There is one preview control on the UI thread. Only owned, reduced images reach it.
     static PREVIEW: RefCell<Option<(Image, Option<Instant>)>> = const { RefCell::new(None) };
     static PAINT_AGE_MS: Cell<Option<u128>> = const { Cell::new(None) };
@@ -396,6 +398,7 @@ struct Window {
     preview: HWND,
     phone_menu: HWND,
     phone_expanded: bool,
+    phone_restore: Option<(isize, RECT)>,
     phone_lower: bool,
     state: State,
     retiring: Option<JoinHandle<()>>,
@@ -408,12 +411,7 @@ impl Window {
     fn command(&mut self, command: usize) -> Result<()> {
         if command == PHONE_MENU && matches!(self.state, State::Receiving(..)) {
             if !self.phone_expanded {
-                self.phone_expanded = true;
-                // The same window expands and the video covers the workspace panes.
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
-                }
-                self.layout_phone_preview();
+                self.set_phone_compact(true);
                 return Ok(());
             }
             return self.phone_options();
@@ -455,13 +453,11 @@ impl Window {
                     } else if stream.output.is_some() {
                         let _ = stream.codec.control();
                         let _ = stream.codec.touches();
-                        stream
-                            .touch
-                            .select(self.hwnd, setup.touch, stream.target.gestures())?;
-                        let _ = stream.codec.touches();
-                        if stream.touch.mode == touch::Mode::Mouse {
+                        stream.touch.toggle(stream.target.gestures());
+                        if stream.touch.mode == touch::Mode::LegacyTap {
                             for (other_slot, other) in &mut setup.graph.streams {
-                                if *other_slot != slot && other.touch.mode == touch::Mode::Mouse {
+                                if *other_slot != slot && other.touch.mode == touch::Mode::LegacyTap
+                                {
                                     other.touch.release();
                                     other.touch.mode = touch::Mode::Off;
                                 }
@@ -1210,11 +1206,7 @@ impl Window {
 
     fn stop(&mut self, status: &str) {
         if self.phone_expanded {
-            self.phone_expanded = false;
-            // Restore the same workspace window after the video closes.
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_RESTORE);
-            }
+            self.set_phone_compact(false);
         }
         self.phone_lower = false;
         self.show_preview(None);
@@ -1309,11 +1301,7 @@ impl Window {
         };
         match choice {
             1 => {
-                self.phone_expanded = false;
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
-                }
-                self.layout_phone_preview();
+                self.set_phone_compact(false);
             }
             2 => {
                 let lower = !self.phone_lower;
@@ -1325,6 +1313,67 @@ impl Window {
             _ => (),
         }
         Ok(())
+    }
+
+    fn set_phone_compact(&mut self, compact: bool) {
+        // Preserve the workspace frame and its exact desktop rectangle.
+        unsafe {
+            let (style, area) = if compact {
+                let mut area = RECT::default();
+                if GetWindowRect(self.hwnd, &mut area).is_err() {
+                    return;
+                }
+                let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+                self.phone_restore = Some((style, area));
+                let (w, h) = PREVIEW.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .map_or((1280, 720), |(i, _)| (i.width as i32, i.height as i32))
+                });
+                let (dx, dy, width, height) =
+                    fit_preview(area.right - area.left, area.bottom - area.top, w, h);
+                area.left += dx;
+                area.top += dy;
+                area.right = area.left + width;
+                area.bottom = area.top + height;
+                (
+                    (style & !(WS_CAPTION.0 as isize)) | WS_THICKFRAME.0 as isize,
+                    area,
+                )
+            } else if let Some(frame) = self.phone_restore.take() {
+                frame
+            } else {
+                return;
+            };
+            self.phone_expanded = compact;
+            COMPACT_PHONE.set(compact);
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, style);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn};
+            let region = compact.then(|| CreateEllipticRgn(0, 0, 62, 58));
+            if SetWindowRgn(self.phone_menu, region, true) == 0
+                && let Some(region) = region
+            {
+                let _ = DeleteObject(region.into());
+            }
+            let _ = SetWindowTextW(
+                self.phone_menu,
+                if compact {
+                    w!("⋯")
+                } else {
+                    w!("Solo vídeo")
+                },
+            );
+        }
+        self.layout_phone_preview();
     }
 
     fn layout_phone_preview(&self) {
@@ -1346,13 +1395,18 @@ impl Window {
                 height,
                 SWP_NOACTIVATE,
             );
+            let (mx, my, mw, mh) = if self.phone_expanded {
+                ((width - 62) / 2, height - 34, 62, 29)
+            } else {
+                (750, 358, 208, 43)
+            };
             let _ = SetWindowPos(
                 self.phone_menu,
                 Some(HWND_TOP),
-                x + (width - 62) / 2,
-                y + height - 29,
-                62,
-                29,
+                mx,
+                my,
+                mw,
+                mh,
                 SWP_NOACTIVATE,
             );
             let _ = InvalidateRect(Some(self.preview), None, false);
@@ -1485,10 +1539,12 @@ impl Window {
                     let _ = SetWindowTextW(
                         setup.touch,
                         match stream.touch.mode {
-                            touch::Mode::Off => w!("Toque: desactivado"),
-                            touch::Mode::Mouse if stream.target.gestures() => w!("Toque: ratón"),
-                            touch::Mode::Mouse => w!("Toque: clic"),
-                            touch::Mode::Independent => w!("Toque: independiente"),
+                            touch::Mode::Off if stream.target.gestures() => {
+                                w!("Activar gestos táctiles")
+                            }
+                            touch::Mode::Off => w!("Activar toque básico"),
+                            touch::Mode::LegacyTap => w!("Toque básico · activo"),
+                            touch::Mode::Independent => w!("Gestos táctiles · activos"),
                         },
                     );
                 }
@@ -1755,6 +1811,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             &setup,
             window.status,
             window.metrics,
+            window.phone_menu,
         );
         usb_theme::style_caption(window.hwnd);
         window.usb_setup = Some(setup);
@@ -1802,9 +1859,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
                 && message.message == WM_KEYDOWN
                 && message.wParam.0 == 27
             {
-                window.phone_expanded = false;
-                let _ = ShowWindow(window.hwnd, SW_RESTORE);
-                window.layout_phone_preview();
+                window.set_phone_compact(false);
                 continue;
             }
             if window.usb_setup.is_some()
@@ -1816,6 +1871,10 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             if message.hwnd == window.hwnd {
                 let result = match message.message {
                     COMMAND if receiver.is_none() => window.command(message.wParam.0),
+                    PREVIEW_RESIZED if window.phone_expanded => {
+                        window.layout_phone_preview();
+                        Ok(())
+                    }
                     DISPLAY_CHANGED
                         if window.usb_setup.as_ref().is_some_and(|setup| {
                             setup.baseline.is_some() && setup.sources.is_some()
@@ -2013,7 +2072,7 @@ fn create_window(usb_layout: bool) -> Result<Window> {
         let phone_menu = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            w!("⋯"),
+            w!("Solo vídeo"),
             WS_CHILD | WS_TABSTOP,
             0,
             0,
@@ -2024,11 +2083,6 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             Some(instance),
             None,
         )?;
-        use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn};
-        let region = CreateEllipticRgn(0, 0, 62, 58);
-        if !region.is_invalid() && SetWindowRgn(phone_menu, Some(region), true) == 0 {
-            let _ = DeleteObject(region.into());
-        }
         let metrics = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -2053,6 +2107,7 @@ fn create_window(usb_layout: bool) -> Result<Window> {
             preview,
             phone_menu,
             phone_expanded: false,
+            phone_restore: None,
             phone_lower: false,
             state: State::Idle,
             retiring: None,
@@ -2071,6 +2126,24 @@ extern "system" fn preview_proc(
 ) -> LRESULT {
     // Windows supplies this control's HWND and owns the paint DC until EndPaint.
     unsafe {
+        if message == WM_LBUTTONDOWN
+            && COMPACT_PHONE.get()
+            && let Ok(parent) = GetParent(hwnd)
+        {
+            let mut point = windows::Win32::Foundation::POINT::default();
+            if GetCursorPos(&mut point).is_ok() {
+                let location =
+                    LPARAM(((point.x as u16 as u32) | ((point.y as u16 as u32) << 16)) as isize);
+                let hit = SendMessageW(parent, WM_NCHITTEST, None, Some(location));
+                let _ = PostMessageW(
+                    Some(parent),
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(hit.0 as usize),
+                    location,
+                );
+            }
+            return LRESULT(0);
+        }
         if message != WM_PAINT {
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
@@ -2192,6 +2265,42 @@ extern "system" fn window_proc(
     // Windows supplies a valid handle and arguments for this registered window proc.
     unsafe {
         match message {
+            WM_NCCALCSIZE if COMPACT_PHONE.get() => LRESULT(0),
+            WM_NCHITTEST if COMPACT_PHONE.get() => {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let x = lparam.0 as i16 as i32;
+                let y = (lparam.0 >> 16) as i16 as i32;
+                let horizontal = if x < r.left + 8 {
+                    -1
+                } else if x >= r.right - 8 {
+                    1
+                } else {
+                    0
+                };
+                let vertical = if y < r.top + 8 {
+                    -1
+                } else if y >= r.bottom - 8 {
+                    1
+                } else {
+                    0
+                };
+                LRESULT(match (horizontal, vertical) {
+                    (-1, -1) => HTTOPLEFT,
+                    (1, -1) => HTTOPRIGHT,
+                    (-1, 1) => HTBOTTOMLEFT,
+                    (1, 1) => HTBOTTOMRIGHT,
+                    (-1, _) => HTLEFT,
+                    (1, _) => HTRIGHT,
+                    (_, -1) => HTTOP,
+                    (_, 1) => HTBOTTOM,
+                    _ => HTCAPTION,
+                } as isize)
+            }
+            WM_SIZE | WM_EXITSIZEMOVE if COMPACT_PHONE.get() => {
+                let _ = PostMessageW(Some(hwnd), PREVIEW_RESIZED, WPARAM(0), LPARAM(0));
+                LRESULT(0)
+            }
             WM_COMMAND
                 if wparam.0 & 0xffff == SOURCE_LIST && wparam.0 >> 16 == LBN_SELCHANGE as usize =>
             {

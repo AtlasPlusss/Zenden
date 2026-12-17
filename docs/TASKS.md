@@ -243,6 +243,12 @@ emulator receiver is a parallel interoperability diagnostic.
 - Add an opt-in mouse mode and a native Windows touch mode for USB extensions.
   Handle two contacts, cancel on teardown, and keep legacy tap compatibility.
 
+## TASK-033 — Simplify gestures and expose the compact phone viewer
+
+- P1, IN_REVIEW. Master Agent, fix/task-033-gesture-toggle from develop 1dbf6c6.
+- Use an inline gesture toggle and offer a borderless resizable phone viewer
+  through an explicitly labeled button in the device panel.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

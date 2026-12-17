@@ -266,3 +266,8 @@ authenticated USB test pattern and opened the controls on a double tap without
 sending a click. A subsequent single tap emitted one down and one up. An Android
 emulator confirmed the Windows viewer expanded on the first click and restored
 its side panels from the menu while playback continued.
+
+TASK-033 replaces the input popup with a direct gesture toggle. The phone
+viewer has a visible Solo vídeo button in the device panel. Its compact
+mode uses the same HWND, removes the caption and workspace frame, keeps the
+video aspect ratio, and restores the prior window rectangle when leaving it.

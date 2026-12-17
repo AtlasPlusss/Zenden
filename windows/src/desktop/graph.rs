@@ -141,7 +141,7 @@ impl Stream {
         use crate::live::Control;
         let gestures = self.codec.touches();
         if self.live
-            && self.touch.mode != Mode::Off
+            && self.touch.mode == Mode::Independent
             && let Some(output) = self.output
         {
             for event in gestures {
@@ -156,7 +156,7 @@ impl Stream {
             Some(Control::Resize(h)) => self.resize(h)?,
             Some(Control::Tap(x, y))
                 if self.live
-                    && self.touch.mode == Mode::Mouse
+                    && self.touch.mode == Mode::LegacyTap
                     && !self.target.gestures()
                     && self
                         .last_tap
@@ -579,6 +579,7 @@ mod tests {
             &setup,
             window.status,
             window.metrics,
+            window.phone_menu,
         );
         window.usb_setup = Some(setup);
         window.update_controls();
@@ -596,6 +597,33 @@ mod tests {
         window.command(PREV)?;
         assert!(window.usb_setup.as_ref().unwrap().graph.selected.is_none());
         exercise_wifi_preview_stop(&mut window)?;
+        let mut before = RECT::default();
+        let mut restored = RECT::default();
+        unsafe { GetWindowRect(window.hwnd, &mut before)? };
+        window.set_phone_compact(true);
+        assert!(window.phone_expanded);
+        assert_eq!(
+            unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) } & WS_CAPTION.0 as isize,
+            0
+        );
+        unsafe {
+            SetWindowPos(
+                window.hwnd,
+                None,
+                0,
+                0,
+                640,
+                360,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )?
+        };
+        window.layout_phone_preview();
+        let mut video = RECT::default();
+        unsafe { GetClientRect(window.preview, &mut video)? };
+        assert_eq!((video.right, video.bottom), (640, 360));
+        window.set_phone_compact(false);
+        unsafe { GetWindowRect(window.hwnd, &mut restored)? };
+        assert_eq!(before, restored);
         // The hidden fixture owns its window and has no active capture or USB session.
         unsafe { DestroyWindow(window.hwnd)? };
         Ok(())

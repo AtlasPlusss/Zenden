@@ -1,76 +1,33 @@
 use super::sources::touch_point;
 use crate::live::{Phase, Touch};
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::Input::{KeyboardAndMouse::*, Pointer::*};
+use windows::Win32::UI::Input::Pointer::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Result, w};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
     #[default]
     Off,
-    Mouse,
+    LegacyTap,
     Independent,
 }
 
 #[derive(Default)]
 pub(super) struct Input {
     pub mode: Mode,
-    mouse_down: bool,
     device: Option<HSYNTHETICPOINTERDEVICE>,
     contacts: [Option<POINT>; 2],
 }
 
 impl Input {
-    pub fn select(&mut self, owner: HWND, button: HWND, gestures: bool) -> Result<()> {
+    pub fn toggle(&mut self, gestures: bool) {
         self.release();
-        let items = [
-            (Mode::Off, w!("Desactivar toque")),
-            (
-                Mode::Mouse,
-                if gestures {
-                    w!("Mover y arrastrar el ratón")
-                } else {
-                    w!("Clic con el toque")
-                },
-            ),
-            (Mode::Independent, w!("Táctil independiente")),
-        ];
-        let count = if gestures { 3 } else { 2 };
-        let mut point = POINT::default();
-        // The popup menu is owned and destroyed on the workspace UI thread.
-        let choice = unsafe {
-            let menu = CreatePopupMenu()?;
-            let result = (|| -> Result<usize> {
-                for (index, (mode, label)) in items.iter().take(count).enumerate() {
-                    let flags = if *mode == self.mode {
-                        MF_STRING | MF_CHECKED
-                    } else {
-                        MF_STRING
-                    };
-                    AppendMenuW(menu, flags, index + 1, *label)?;
-                }
-                let _ = ClientToScreen(button, &mut point);
-                Ok(TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN,
-                    point.x,
-                    point.y,
-                    None,
-                    owner,
-                    None,
-                )
-                .0 as usize)
-            })();
-            let _ = DestroyMenu(menu);
-            result?
+        self.mode = match self.mode {
+            Mode::Off if gestures => Mode::Independent,
+            Mode::Off => Mode::LegacyTap,
+            _ => Mode::Off,
         };
-        if let Some((mode, _)) = choice.checked_sub(1).and_then(|i| items[..count].get(i)) {
-            self.mode = *mode;
-        }
-        Ok(())
     }
 
     pub fn apply(&mut self, display: [u16; 32], event: Touch) -> bool {
@@ -78,33 +35,12 @@ impl Input {
             self.release();
             return true;
         };
-        if self.mode == Mode::Off || (self.mode == Mode::Mouse && slot != 0) {
+        if self.mode != Mode::Independent {
             return true;
         }
         let Some(point) = touch_point(display, x, y) else {
             return false;
         };
-        if self.mode == Mode::Mouse {
-            // Injection stays on the resolved virtual output. A drag owns a left press until Up.
-            return unsafe {
-                if SetPhysicalCursorPos(point.x, point.y).is_err() {
-                    return false;
-                }
-                match phase {
-                    Phase::Down if !self.mouse_down => {
-                        self.mouse_down = mouse(MOUSEEVENTF_LEFTDOWN);
-                        self.mouse_down
-                    }
-                    Phase::Up if self.mouse_down => {
-                        if mouse(MOUSEEVENTF_LEFTUP) {
-                            self.mouse_down = false;
-                        }
-                        !self.mouse_down
-                    }
-                    _ => true,
-                }
-            };
-        }
         self.native(slot, phase, point)
     }
 
@@ -149,10 +85,6 @@ impl Input {
     }
 
     pub fn release(&mut self) {
-        if self.mouse_down {
-            let _ = mouse(MOUSEEVENTF_LEFTUP);
-            self.mouse_down = false;
-        }
         if let Some(device) = self.device.take() {
             let mut frame = self
                 .contacts
@@ -227,17 +159,4 @@ fn pointer(id: usize, point: POINT, flags: POINTER_FLAGS) -> POINTER_TYPE_INFO {
             },
         },
     }
-}
-
-fn mouse(flags: MOUSE_EVENT_FLAGS) -> bool {
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
 }
