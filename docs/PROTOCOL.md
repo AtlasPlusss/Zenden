@@ -160,6 +160,9 @@ expires after 30 seconds. No frame data is exchanged on the approval socket.
 Windows requires explicit confirmation that both displayed codes matched
 before accepting the credential. It pins the approved leaf on the later video connection and both sides
 verify the session key via the existing HMAC exchange using ZDA2 or ZDA3
-(Windows sending) or ZDA5 (Android sending). The offer expires after two
-minutes or one authenticated video session. The Android Keystore holds its
+(Windows sending) or ZDA5 (Android sending). The initial offer expires after two minutes. An approved Windows-to-Android
+receiver can accept successive individually authenticated media connections.
+After each stream ends it permits another connection during a two-minute idle
+window. Closing the receiver discards the key. Android-to-Windows sharing ends
+with its MediaProjection session and requires fresh Android consent to restart. The Android Keystore holds its
 private key. Session credentials stay in memory.

@@ -32,7 +32,11 @@ internal class WifiPairing private constructor(
     private val pin: ByteArray,
     private val tls: SSLContext,
 ) {
-    private val deadline = android.os.SystemClock.elapsedRealtime() + 120_000
+    private var deadline = android.os.SystemClock.elapsedRealtime() + IDLE_TIMEOUT_MS
+
+    fun restartIdleTimeout() {
+        deadline = android.os.SystemClock.elapsedRealtime() + IDLE_TIMEOUT_MS
+    }
     fun expired() = android.os.SystemClock.elapsedRealtime() >= deadline
 
     fun listener(): ServerSocket = (tls.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
@@ -129,12 +133,14 @@ internal class WifiPairing private constructor(
         output.flush()
         if (accepted) {
             approved = true
+            restartIdleTimeout()
             discovery?.close()
         }
         return true
     }
 
     companion object {
+        private const val IDLE_TIMEOUT_MS = 120_000L
         // Keystore authorizations are immutable. Existing installations need a new alias.
         private const val ALIAS = "zenden-local-wifi-tls-v2"
         @Synchronized

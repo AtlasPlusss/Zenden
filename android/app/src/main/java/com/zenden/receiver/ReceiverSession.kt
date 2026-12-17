@@ -63,6 +63,12 @@ internal class ReceiverSession(
         Thread({ run() }, "zenden-avc-receiver").start()
     }
 
+    fun endVideo() {
+        synchronized(gate) {
+            runCatching { connection?.close() }
+        }
+    }
+
     override fun close() {
         synchronized(gate) {
             stopped = true
@@ -105,11 +111,19 @@ internal class ReceiverSession(
                             if (live && key == null) throw IOException("USB session is not paired")
                             val rendered = decode(socket, key) { pairing?.consume(); authenticated = true }
                             if (rendered == null) return@use
-                            report(if (live) "Sesión USB terminada. En espera." else "Reproducción completa: $rendered fotogramas. En espera.")
+                            report(when {
+                                wifi != null -> "Transmisión terminada. Puedes iniciar otra desde el PC."
+                                live -> "Sesión USB terminada. En espera."
+                                else -> "Reproducción completa: $rendered fotogramas. En espera."
+                            })
                         } catch (error: IOException) {
                             if (!stopped) {
                                 Log.d(TAG, "USB session ended: ${error.message}")
-                                report("El emisor se desconectó o la secuencia no es válida. En espera.")
+                                report(if (wifi != null && authenticated) {
+                                    "Transmisión terminada. Puedes iniciar otra desde el PC."
+                                } else {
+                                    "El emisor se desconectó o la secuencia no es válida. En espera."
+                                })
                             }
                         } catch (error: RuntimeException) {
                             if (!stopped) {
@@ -121,7 +135,7 @@ internal class ReceiverSession(
                             synchronized(gate) { connection = null }
                         }
                     }
-                    if (wifi != null && authenticated) return
+                    if (wifi != null && authenticated) wifi.restartIdleTimeout()
                 }
                 if (wifi != null && !stopped) report("La búsqueda Wi-Fi expiró.")
             }
