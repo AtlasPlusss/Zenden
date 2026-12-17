@@ -56,6 +56,7 @@ const TIMER: usize = 1;
 #[cfg(test)]
 mod capture_test;
 mod sources;
+mod touch;
 mod usb_theme;
 
 thread_local! {
@@ -444,7 +445,19 @@ impl Window {
                         stream.resize(if stream.height == 720 { 540 } else { 720 })?;
                     } else if stream.output.is_some() {
                         let _ = stream.codec.control();
-                        stream.touch = !stream.touch;
+                        let _ = stream.codec.touches();
+                        stream
+                            .touch
+                            .select(self.hwnd, setup.touch, stream.target.gestures())?;
+                        let _ = stream.codec.touches();
+                        if stream.touch.mode == touch::Mode::Mouse {
+                            for (other_slot, other) in &mut setup.graph.streams {
+                                if *other_slot != slot && other.touch.mode == touch::Mode::Mouse {
+                                    other.touch.release();
+                                    other.touch.mode = touch::Mode::Off;
+                                }
+                            }
+                        }
                     }
                     self.update_controls();
                 }
@@ -757,7 +770,7 @@ impl Window {
                     metrics: String::new(),
                     live: false,
                     height: target.video_settings().map_or(0, |s| s.height),
-                    touch: false,
+                    touch: touch::Input::default(),
                     last_tap: None,
                 },
             );
@@ -1082,7 +1095,17 @@ impl Window {
                             .as_ref()
                             .is_none_or(|(image, _)| (image.width, image.height) != size)
                     }) {
-                        self.set_metrics(&format!("USB · {} × {}", size.0, size.1));
+                        let transport = if self
+                            .usb_setup
+                            .as_ref()
+                            .and_then(|setup| setup.forward.as_ref())
+                            .is_some_and(crate::lan::Link::is_wifi)
+                        {
+                            "Wi-Fi"
+                        } else {
+                            "USB"
+                        };
+                        self.set_metrics(&format!("{transport} · {} × {}", size.0, size.1));
                     }
                     self.show_preview(Some(frame));
                 }
@@ -1468,10 +1491,11 @@ impl Window {
                     );
                     let _ = SetWindowTextW(
                         setup.touch,
-                        if stream.touch {
-                            w!("Desactivar toque")
-                        } else {
-                            w!("Activar toque")
+                        match stream.touch.mode {
+                            touch::Mode::Off => w!("Toque: desactivado"),
+                            touch::Mode::Mouse if stream.target.gestures() => w!("Toque: ratón"),
+                            touch::Mode::Mouse => w!("Toque: clic"),
+                            touch::Mode::Independent => w!("Toque: independiente"),
                         },
                     );
                 }
@@ -2082,12 +2106,8 @@ extern "system" fn preview_proc(
                     },
                     ..Default::default()
                 };
-                let scale = (f64::from(client.right) / f64::from(width))
-                    .min(f64::from(client.bottom) / f64::from(height));
-                let draw_width = (f64::from(width) * scale) as i32;
-                let draw_height = (f64::from(height) * scale) as i32;
-                let x = (client.right - draw_width) / 2;
-                let y = (client.bottom - draw_height) / 2;
+                let (x, y, draw_width, draw_height) =
+                    fit_preview(client.right, client.bottom, width, height);
                 for bar in [
                     RECT {
                         bottom: y,
@@ -2141,6 +2161,30 @@ extern "system" fn preview_proc(
         let _ = EndPaint(hwnd, &paint);
         LRESULT(0)
     }
+}
+
+fn fit_preview(
+    width: i32,
+    height: i32,
+    video_width: i32,
+    video_height: i32,
+) -> (i32, i32, i32, i32) {
+    let scale = (f64::from(width) / f64::from(video_width))
+        .min(f64::from(height) / f64::from(video_height));
+    let draw_width = (f64::from(video_width) * scale) as i32;
+    let draw_height = (f64::from(video_height) * scale) as i32;
+    (
+        (width - draw_width) / 2,
+        (height - draw_height) / 2,
+        draw_width,
+        draw_height,
+    )
+}
+
+#[test]
+fn phone_preview_centers_portrait_and_landscape_without_cropping() {
+    assert_eq!(fit_preview(1920, 1080, 576, 1280), (717, 0, 486, 1080));
+    assert_eq!(fit_preview(528, 456, 1280, 720), (0, 79, 528, 297));
 }
 
 extern "system" fn window_proc(

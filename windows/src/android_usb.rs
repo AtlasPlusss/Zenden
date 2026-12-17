@@ -152,6 +152,10 @@ impl Target {
                 _ => false,
             }
     }
+
+    pub(crate) fn gestures(self) -> bool {
+        self.interactive() && self.capabilities & 128 != 0
+    }
     pub(crate) fn phone(mut self) -> Result<Self> {
         if self.capabilities & 2 == 0 {
             return Err(Error::new(

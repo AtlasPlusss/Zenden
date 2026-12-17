@@ -33,8 +33,9 @@ The owner approved an initial Kotlin Android receiver in this repository and emu
 testing. Keep Windows host development first and the Android app scoped to receiver
 validation. Further mobile features require the corresponding product decision.
 The owner approved local Wi-Fi transport for both video directions.
-The owner also approved Android taps as clicks on their assigned Windows
-extended display. Windows-to-Android input control remains outside scope.
+The owner also approved Android touch on its assigned Windows extended display,
+including a shared mouse mode and independent native touch with gestures.
+Windows-to-Android input control remains outside scope.
 Audio, file transfer, Internet connectivity,
 external servers, cloud, accounts, payments, recording and full cross-platform support
 are unconfirmed. Do not implement them by assumption.

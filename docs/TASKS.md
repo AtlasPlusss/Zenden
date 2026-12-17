@@ -231,6 +231,18 @@ emulator receiver is a parallel interoperability diagnostic.
 - Verify 720p USB under an animated workload on the physical SM-T500. The final
   run submitted 58–59 fps to the surface across five samples.
 
+## TASK-031 — Expand the Android screen viewer
+
+- P1, IN_REVIEW. Master Agent, feature/task-031-phone-viewer from develop ce0bb16.
+- Keep the full portrait or landscape image in the original Windows workspace.
+  Expand it from a half-circle handle, choose quality, or end the session.
+
+## TASK-032 — Send mouse or independent touch from Android
+
+- P1, IN_REVIEW. Master Agent, feature/task-032-touch-gestures based on TASK-031.
+- Add an opt-in mouse mode and a native Windows touch mode for USB extensions.
+  Handle two contacts, cancel on teardown, and keep legacy tap compatibility.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review

@@ -25,6 +25,7 @@ internal class ReceiverSession(
     private val onStatus: (String) -> Unit,
     private val onVideoSize: (Int, Int, Boolean) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
+    private val onGestures: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
 ) : Closeable {
     private val gate = Any()
@@ -39,6 +40,17 @@ internal class ReceiverSession(
         val packet = ByteBuffer.allocate(5).put(3.toByte())
             .putShort((x * 65535).toInt().toShort()).putShort((y * 65535).toInt().toShort())
         controls?.offer(packet.array())
+    }
+
+    fun contact(opcode: Int, x: Float = 0f, y: Float = 0f) {
+        val queue = controls ?: return
+        val packet = ByteBuffer.allocate(5).put(opcode.toByte())
+            .putShort((x.coerceIn(0f, 1f) * 65535).toInt().toShort())
+            .putShort((y.coerceIn(0f, 1f) * 65535).toInt().toShort()).array()
+        if (!queue.offer(packet)) {
+            queue.clear()
+            queue.offer(byteArrayOf(22, 0, 0, 0, 0))
+        }
     }
 
     private var listener: ServerSocket? = null
@@ -92,7 +104,7 @@ internal class ReceiverSession(
                 pairing = pairingCache?.let {
                     val hd = if (hdFastDecoder != null) 8 else 0
                     val light = if (lightFastDecoder != null) 16 else 0
-                    UsbPairing.open(it, capability = (1 or 32 or hd or light).toByte())
+                    UsbPairing.open(it, capability = (1 or 32 or 128 or hd or light).toByte())
                 }
                 wifi?.startDiscovery()
                 if (pairing != null) server.soTimeout = 200
@@ -160,7 +172,7 @@ internal class ReceiverSession(
             mode
         }
         val hd = mode != AndroidUsbProtocol.Mode.LEGACY
-        val queue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(3)
+        val queue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(64)
         var writer: Thread? = null
         var sequence = 0L
         var nextHeight = 0
@@ -192,6 +204,7 @@ internal class ReceiverSession(
             return total
         } finally {
             controls = null
+            onGestures(false)
             writer?.interrupt()
         }
     }
@@ -212,7 +225,8 @@ internal class ReceiverSession(
         }
         val buffer = ByteArray(if (hd) AndroidUsbProtocol.HD_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
         fun readUnit(sequence: Long): Int? =
-            if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer)
+            if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer,
+                if (pairingCache != null) ({ onGestures(true) }) else null)
             else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
 
         var firstSize: Int

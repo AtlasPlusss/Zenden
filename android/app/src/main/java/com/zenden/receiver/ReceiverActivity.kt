@@ -103,7 +103,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             visibility = View.GONE
             contentDescription = "Mostrar controles"
             setOnClickListener { if (streaming) setMenu(true) }
-            setOnTouchListener { _, event -> gestures.onTouchEvent(event) }
+            setOnTouchListener { _, event -> if (remoteGestures) sendContacts(event) else gestures.onTouchEvent(event) }
         }
         root.addView(touch, FrameLayout.LayoutParams(-1, -1))
 
@@ -113,6 +113,14 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             setBackgroundColor(Palette.background)
         }
         root.addView(home, FrameLayout.LayoutParams(-1, -1))
+        gestureMenu = button("⋯") { cancelContacts(); setMenu(true) }.apply {
+            contentDescription = "Mostrar controles de la transmisión"
+            visibility = View.GONE
+        }
+        root.addView(gestureMenu, FrameLayout.LayoutParams(dp(52), dp(44), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(20)
+            marginEnd = dp(12)
+        })
         val holder = FrameLayout(this)
         home.addView(holder, FrameLayout.LayoutParams(-1, -2))
         val card = LinearLayout(this).apply {
@@ -338,6 +346,48 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private var pendingMode: Mode? = null
     private var receivingWifi = false
+    private var remoteGestures = false
+    private lateinit var gestureMenu: View
+    private val contactIds = intArrayOf(-1, -1)
+
+    private fun cancelContacts() {
+        if (contactIds.any { it >= 0 }) session?.contact(22)
+        contactIds.fill(-1)
+    }
+
+    private fun sendContacts(event: MotionEvent): Boolean {
+        if (!streaming || video.width == 0 || video.height == 0) return true
+        fun send(index: Int, slot: Int, opcode: Int) {
+            session?.contact(opcode + slot,
+                (event.getX(index) - video.left) / video.width,
+                (event.getY(index) - video.top) / video.height)
+        }
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelContacts()
+                val slot = contactIds.indexOf(-1)
+                if (slot >= 0 && event.getX(index) >= video.left && event.getX(index) < video.right &&
+                    event.getY(index) >= video.top && event.getY(index) < video.bottom) {
+                    contactIds[slot] = event.getPointerId(index)
+                    send(index, slot, 16)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> contactIds.forEachIndexed { slot, id ->
+                val position = if (id >= 0) event.findPointerIndex(id) else -1
+                if (position >= 0) send(position, slot, 18)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val slot = contactIds.indexOf(event.getPointerId(index))
+                if (slot >= 0) {
+                    send(index, slot, 20)
+                    contactIds[slot] = -1
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cancelContacts()
+        }
+        return true
+    }
 
     private fun switchMode(mode: Mode) {
         listenOnOpen = false
@@ -387,6 +437,12 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                     if (generation == token && !stopping) showVideo(visible)
                 }
             },
+            onGestures = { enabled -> runOnUiThread {
+                if (generation == token && !stopping) {
+                    remoteGestures = enabled
+                    gestureMenu.visibility = if (enabled && streaming) View.VISIBLE else View.GONE
+                }
+            } },
             onFinished = {
                 runOnUiThread {
                     if (generation == token) {
@@ -394,6 +450,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         val wasStopping = stopping
                         session = null
                         receivingWifi = false
+                        remoteGestures = false
                         stopping = false
                         pairing.text = ""
                         pairing.visibility = View.GONE
@@ -426,9 +483,11 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun showVideo(visible: Boolean) {
+        if (!visible) cancelContacts()
         streaming = visible
         home.visibility = if (visible) View.GONE else View.VISIBLE
         touch.visibility = if (visible) View.VISIBLE else View.GONE
+        gestureMenu.visibility = if (visible && remoteGestures) View.VISIBLE else View.GONE
         menu.visibility = View.GONE
         val controller = window.insetsController
         controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -447,6 +506,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private fun setMenu(visible: Boolean) {
         menu.visibility = if (visible) View.VISIBLE else View.GONE
+        gestureMenu.visibility = if (!visible && streaming && remoteGestures) View.VISIBLE else View.GONE
     }
 
     private fun layoutVideo() {
@@ -531,6 +591,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        cancelContacts()
         // Rotation relays out the preview while retaining its Surface and USB session.
         root.requestLayout()
         root.post { layoutVideo() }

@@ -243,3 +243,10 @@ the final 720p USB test submitted 58–59 fps to the Android surface while Windo
 sent 56–61 fps. Switching to 540p in the same session submitted 59–60 fps across
 another five samples. The pattern averaged 60.2–60.3 fps. These are short
 synthetic runs through the real extended desktop, sender, USB, and receiver.
+
+TASK-031 and TASK-032 add the expandable Android viewer, a reverse quality
+request over USB and encrypted Wi-Fi, and two explicit USB input modes for
+assigned extended outputs. Windows touch is separate from the mouse and sends
+up to two contacts for apps that handle touch gestures. Physical multidevice
+gesture and phone-sharing acceptance remain pending. The active owner's
+extended displays were not used as input fixtures.
