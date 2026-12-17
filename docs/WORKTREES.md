@@ -254,3 +254,8 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, fix/task-033-gesture-toggle from develop
   1dbf6c6. Desktop interaction and viewer window framing.
+
+## Stable extension label — TASK-034
+
+- Master Agent, primary worktree, fix/task-034-stable-display-label from develop
+  5f6f569. Desktop extension status text.

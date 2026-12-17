@@ -393,18 +393,9 @@ impl Graph {
             return "Ampliar recreará las pantallas y Windows puede mover las ventanas.".into();
         }
         if let Some(stream) = self.current() {
-            if stream.live
-                && let Some(name) = stream.output
-            {
-                let name = String::from_utf16_lossy(&name);
-                let number = name
-                    .trim_end_matches('\0')
-                    .trim_start_matches(r"\\.\DISPLAY");
-                return format!("Escritorio extendido · Pantalla {number}");
-            }
             return if !stream.live {
                 "Conectando…"
-            } else if stream.display.is_some() {
+            } else if stream.display.is_some() || stream.output.is_some() {
                 "Escritorio extendido"
             } else {
                 "Transmitiendo"
