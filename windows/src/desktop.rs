@@ -407,6 +407,15 @@ struct Window {
 impl Window {
     fn command(&mut self, command: usize) -> Result<()> {
         if command == PHONE_MENU && matches!(self.state, State::Receiving(..)) {
+            if !self.phone_expanded {
+                self.phone_expanded = true;
+                // The same window expands and the video covers the workspace panes.
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                }
+                self.layout_phone_preview();
+                return Ok(());
+            }
             return self.phone_options();
         }
         if command == STOP {
@@ -1269,16 +1278,7 @@ impl Window {
         let choice = unsafe {
             let menu = CreatePopupMenu()?;
             let result = (|| -> Result<i32> {
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    1,
-                    if self.phone_expanded {
-                        w!("Volver al mapa")
-                    } else {
-                        w!("Ampliar vídeo")
-                    },
-                )?;
+                AppendMenuW(menu, MF_STRING, 1, w!("Mostrar barras laterales"))?;
                 if codec.phone_quality(None) {
                     AppendMenuW(
                         menu,
@@ -1309,16 +1309,9 @@ impl Window {
         };
         match choice {
             1 => {
-                self.phone_expanded = !self.phone_expanded;
+                self.phone_expanded = false;
                 unsafe {
-                    let _ = ShowWindow(
-                        self.hwnd,
-                        if self.phone_expanded {
-                            SW_MAXIMIZE
-                        } else {
-                            SW_RESTORE
-                        },
-                    );
+                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
                 }
                 self.layout_phone_preview();
             }

@@ -89,13 +89,23 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(event: MotionEvent): Boolean = true
             override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
-                if (streaming && menu.visibility != View.VISIBLE && video.width > 0 && video.height > 0) {
-                    session?.tap((event.x - video.left) / video.width, (event.y - video.top) / video.height)
+                if (streaming && menu.visibility != View.VISIBLE) {
+                    val point = videoPoint(event.x, event.y)
+                    if (point != null && !remoteGestures) session?.tap(point.first, point.second)
+                    if (point != null && remoteGestures && event.downTime != forwardedDownTime) {
+                        session?.contact(16, point.first, point.second)
+                        session?.contact(20, point.first, point.second)
+                    }
                 }
                 return true
             }
+            override fun onLongPress(event: MotionEvent) { startPendingContact() }
             override fun onDoubleTap(event: MotionEvent): Boolean {
-                if (streaming) setMenu(menu.visibility != View.VISIBLE)
+                if (streaming) {
+                    ignoreContactSequence = true
+                    cancelContacts()
+                    setMenu(menu.visibility != View.VISIBLE)
+                }
                 return true
             }
         })
@@ -103,7 +113,12 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             visibility = View.GONE
             contentDescription = "Mostrar controles"
             setOnClickListener { if (streaming) setMenu(true) }
-            setOnTouchListener { _, event -> if (remoteGestures) sendContacts(event) else gestures.onTouchEvent(event) }
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) ignoreContactSequence = false
+                gestures.onTouchEvent(event)
+                if (remoteGestures && !ignoreContactSequence && menu.visibility != View.VISIBLE) sendContacts(event)
+                true
+            }
         }
         root.addView(touch, FrameLayout.LayoutParams(-1, -1))
 
@@ -113,14 +128,6 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             setBackgroundColor(Palette.background)
         }
         root.addView(home, FrameLayout.LayoutParams(-1, -1))
-        gestureMenu = button("⋯") { cancelContacts(); setMenu(true) }.apply {
-            contentDescription = "Mostrar controles de la transmisión"
-            visibility = View.GONE
-        }
-        root.addView(gestureMenu, FrameLayout.LayoutParams(dp(52), dp(44), Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(20)
-            marginEnd = dp(12)
-        })
         val holder = FrameLayout(this)
         home.addView(holder, FrameLayout.LayoutParams(-1, -2))
         val card = LinearLayout(this).apply {
@@ -347,12 +354,30 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private var pendingMode: Mode? = null
     private var receivingWifi = false
     private var remoteGestures = false
-    private lateinit var gestureMenu: View
     private val contactIds = intArrayOf(-1, -1)
+    private data class PendingContact(val x: Float, val y: Float, val downTime: Long)
+    private var pendingContact: PendingContact? = null
+    private var ignoreContactSequence = false
+    private var forwardedDownTime = -1L
+
+    private fun videoPoint(x: Float, y: Float): Pair<Float, Float>? {
+        if (video.width <= 0 || video.height <= 0 || x < video.left || x >= video.right ||
+            y < video.top || y >= video.bottom) return null
+        return Pair((x - video.left) / video.width, (y - video.top) / video.height)
+    }
+
+    private fun startPendingContact() {
+        val initial = pendingContact ?: return
+        pendingContact = null
+        val point = videoPoint(initial.x, initial.y) ?: return
+        forwardedDownTime = initial.downTime
+        session?.contact(16, point.first, point.second)
+    }
 
     private fun cancelContacts() {
-        if (contactIds.any { it >= 0 }) session?.contact(22)
+        if (contactIds[1] >= 0 || (contactIds[0] >= 0 && pendingContact == null)) session?.contact(22)
         contactIds.fill(-1)
+        pendingContact = null
     }
 
     private fun sendContacts(event: MotionEvent): Boolean {
@@ -365,22 +390,32 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelContacts()
+                val primary = event.actionMasked == MotionEvent.ACTION_DOWN
+                if (primary) cancelContacts() else startPendingContact()
                 val slot = contactIds.indexOf(-1)
-                if (slot >= 0 && event.getX(index) >= video.left && event.getX(index) < video.right &&
-                    event.getY(index) >= video.top && event.getY(index) < video.bottom) {
+                if (slot >= 0 && videoPoint(event.getX(index), event.getY(index)) != null) {
                     contactIds[slot] = event.getPointerId(index)
-                    send(index, slot, 16)
+                    if (primary) pendingContact = PendingContact(event.x, event.y, event.downTime)
+                    else send(index, slot, 16)
                 }
             }
-            MotionEvent.ACTION_MOVE -> contactIds.forEachIndexed { slot, id ->
-                val position = if (id >= 0) event.findPointerIndex(id) else -1
-                if (position >= 0) send(position, slot, 18)
+            MotionEvent.ACTION_MOVE -> {
+                pendingContact?.let { initial ->
+                    val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+                    val dx = event.x - initial.x
+                    val dy = event.y - initial.y
+                    if (dx * dx + dy * dy > slop * slop) startPendingContact()
+                }
+                contactIds.forEachIndexed { slot, id ->
+                    val position = if (id >= 0) event.findPointerIndex(id) else -1
+                    if (position >= 0 && (slot != 0 || pendingContact == null)) send(position, slot, 18)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val slot = contactIds.indexOf(event.getPointerId(index))
                 if (slot >= 0) {
-                    send(index, slot, 20)
+                    if (slot != 0 || pendingContact == null) send(index, slot, 20)
+                    if (slot == 0) pendingContact = null
                     contactIds[slot] = -1
                 }
             }
@@ -440,7 +475,6 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             onGestures = { enabled -> runOnUiThread {
                 if (generation == token && !stopping) {
                     remoteGestures = enabled
-                    gestureMenu.visibility = if (enabled && streaming) View.VISIBLE else View.GONE
                 }
             } },
             onFinished = {
@@ -487,7 +521,6 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         streaming = visible
         home.visibility = if (visible) View.GONE else View.VISIBLE
         touch.visibility = if (visible) View.VISIBLE else View.GONE
-        gestureMenu.visibility = if (visible && remoteGestures) View.VISIBLE else View.GONE
         menu.visibility = View.GONE
         val controller = window.insetsController
         controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -506,7 +539,6 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
 
     private fun setMenu(visible: Boolean) {
         menu.visibility = if (visible) View.VISIBLE else View.GONE
-        gestureMenu.visibility = if (!visible && streaming && remoteGestures) View.VISIBLE else View.GONE
     }
 
     private fun layoutVideo() {

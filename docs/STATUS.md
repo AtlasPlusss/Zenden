@@ -256,3 +256,13 @@ concurrent movement test the cursor retained all 26 sampled positions while
 the injected contacts reached the fixture. Physical phone sharing, reverse
 quality over Wi-Fi, and simultaneous gestures from multiple tablets remain
 unverified.
+
+Android playback uses a double tap to open its controls in every input mode.
+The initial press stays local until Android recognizes a single tap, a drag,
+or a second contact. In the Windows phone viewer the first click on the
+semicircle expands the video over the workspace side panels. In the expanded
+view the same control opens the session options. A physical SM-T500 played an
+authenticated USB test pattern and opened the controls on a double tap without
+sending a click. A subsequent single tap emitted one down and one up. An Android
+emulator confirmed the Windows viewer expanded on the first click and restored
+its side panels from the menu while playback continued.
