@@ -1,5 +1,6 @@
 use super::{
-    NAV_SCREENS, NAV_SETTINGS, NODE, PAGE, SHARE_WINDOW, SOURCE_LIST, START, STOP, UsbSetup, WIFI,
+    NAV_SCREENS, NAV_SETTINGS, NODE, PAGE, SHARE_WINDOW, SOURCE_LIST, START, STOP, TOUCH, UsbSetup,
+    WIFI,
 };
 use std::cell::RefCell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -55,6 +56,7 @@ struct UsbTheme {
     settings: bool,
     wifi_mode: bool,
     choosing: bool,
+    touch_active: bool,
 
     background: HBRUSH,
     sidebar: HBRUSH,
@@ -68,7 +70,13 @@ struct UsbTheme {
     subtitle: HFONT,
 }
 
-pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND, metrics: HWND) {
+pub(super) fn install(
+    buttons: [(HWND, i32); 3],
+    setup: &UsbSetup,
+    status: HWND,
+    metrics: HWND,
+    phone_menu: HWND,
+) {
     let heading = &setup.heading;
     let fields = &setup.controls;
     // All HWNDs belong to this thread and stay alive until window destruction.
@@ -88,6 +96,7 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
             settings: false,
             wifi_mode: false,
             choosing: false,
+            touch_active: false,
 
             background: CreateSolidBrush(BACKGROUND),
             sidebar: CreateSolidBrush(SIDEBAR),
@@ -121,6 +130,7 @@ pub(super) fn install(buttons: [(HWND, i32); 3], setup: &UsbSetup, status: HWND,
                 setup.pairing[0],
                 setup.transport,
                 setup.touch,
+                phone_menu,
             ])
         {
             let style = GetWindowLongPtrW(button, GWL_STYLE);
@@ -235,6 +245,9 @@ pub(super) fn set_state(hwnd: HWND, ready: bool, setup: &UsbSetup) {
             return false;
         };
         let graph = &setup.graph;
+        theme.touch_active = graph
+            .current()
+            .is_some_and(|stream| stream.touch.mode != super::touch::Mode::Off);
         let tiles: Vec<_> = graph
             .visible()
             .iter()
@@ -601,6 +614,7 @@ impl UsbTheme {
                 NAV_SCREENS
             };
         let primary = matches!(id, START | SHARE_WINDOW);
+        let touch_active = id == TOUCH && self.touch_active;
         let brush = if nav && selected {
             self.panel
         } else if disabled && !nav {
@@ -609,7 +623,7 @@ impl UsbTheme {
             self.sidebar
         } else if pressed {
             self.pressed
-        } else if primary {
+        } else if primary || touch_active {
             self.accent
         } else if id == STOP {
             self.stop

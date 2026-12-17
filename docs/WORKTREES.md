@@ -249,3 +249,8 @@ detached worktree was observed and left untouched.
 - Master Agent, primary worktree, feature/task-031-phone-viewer from develop
   ce0bb16; feature/task-032-touch-gestures from viewer commit 0c4c0dd.
   Viewer layout, reverse quality, and scoped USB touch and mouse input.
+
+## Gesture toggle and compact phone viewer — TASK-033
+
+- Master Agent, primary worktree, fix/task-033-gesture-toggle from develop
+  1dbf6c6. Desktop interaction and viewer window framing.
