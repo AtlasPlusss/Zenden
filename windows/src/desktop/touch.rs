@@ -108,12 +108,7 @@ impl Input {
         self.native(slot, phase, point)
     }
 
-    fn native(&mut self, slot: usize, phase: Phase, mut point: POINT) -> bool {
-        // Synthetic touch takes positions relative to the virtual desktop origin.
-        unsafe {
-            point.x -= GetSystemMetrics(SM_XVIRTUALSCREEN);
-            point.y -= GetSystemMetrics(SM_YVIRTUALSCREEN);
-        }
+    fn native(&mut self, slot: usize, phase: Phase, point: POINT) -> bool {
         if (phase == Phase::Down) == self.contacts[slot].is_some() {
             return true;
         }
@@ -143,8 +138,7 @@ impl Input {
                 count += 1;
             }
         }
-        // The frame contains every active contact and remains alive through injection.
-        if unsafe { InjectSyntheticPointerInput(device, &frame[..count]) }.is_err() {
+        if !inject_preserving_cursor(device, &mut frame[..count], &points) {
             return false;
         }
         self.contacts = points;
@@ -160,7 +154,7 @@ impl Input {
             self.mouse_down = false;
         }
         if let Some(device) = self.device.take() {
-            let frame = self
+            let mut frame = self
                 .contacts
                 .into_iter()
                 .enumerate()
@@ -171,12 +165,43 @@ impl Input {
             // Release all active contacts before destroying this owned device.
             unsafe {
                 if !frame.is_empty() {
-                    let _ = InjectSyntheticPointerInput(device, &frame);
+                    let _ = inject_preserving_cursor(device, &mut frame, &self.contacts);
                 }
                 DestroySyntheticPointerDevice(device);
             }
         }
         self.contacts = [None; 2];
+    }
+}
+
+fn inject_preserving_cursor(
+    device: HSYNTHETICPOINTERDEVICE,
+    frame: &mut [POINTER_TYPE_INFO],
+    physical: &[Option<POINT>; 2],
+) -> bool {
+    let mut before = POINT::default();
+    let mut after = POINT::default();
+    // Windows may position the legacy cursor on the primary touch contact. Only
+    // undo a jump to a coordinate we injected, leaving unrelated cursor motion alone.
+    unsafe {
+        let has_cursor = GetPhysicalCursorPos(&mut before).is_ok();
+        let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        for contact in frame.iter_mut() {
+            let p = &mut contact.Anonymous.touchInfo.pointerInfo.ptPixelLocation;
+            p.x -= origin_x;
+            p.y -= origin_y;
+        }
+        let injected = InjectSyntheticPointerInput(device, frame).is_ok();
+        if injected
+            && has_cursor
+            && GetPhysicalCursorPos(&mut after).is_ok()
+            && after != before
+            && physical.contains(&Some(after))
+        {
+            let _ = SetPhysicalCursorPos(before.x, before.y);
+        }
+        injected
     }
 }
 

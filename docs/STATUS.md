@@ -246,7 +246,13 @@ synthetic runs through the real extended desktop, sender, USB, and receiver.
 
 TASK-031 and TASK-032 add the expandable Android viewer, a reverse quality
 request over USB and encrypted Wi-Fi, and two explicit USB input modes for
-assigned extended outputs. Windows touch is separate from the mouse and sends
-up to two contacts for apps that handle touch gestures. Physical multidevice
-gesture and phone-sharing acceptance remain pending. The active owner's
-extended displays were not used as input fixtures.
+assigned extended outputs. In an Android emulator over the ADB transport the
+portrait viewer expanded from 528 × 456 to 1920 × 1051, changed its stream from
+720 × 1280 to 528 × 960, and returned to the map on Stop. On a physical SM-T500
+over USB, a Windows fixture received mouse-button drag events, a native tap,
+and two independent touch contacts during a pinch. The touch injector now
+restores a mouse cursor jump only when it matches an injected contact. In a
+concurrent movement test the cursor retained all 26 sampled positions while
+the injected contacts reached the fixture. Physical phone sharing, reverse
+quality over Wi-Fi, and simultaneous gestures from multiple tablets remain
+unverified.
