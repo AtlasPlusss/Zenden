@@ -21,6 +21,9 @@ pub(super) struct Input {
     device: Option<HSYNTHETICPOINTERDEVICE>,
     contacts: [Option<POINT>; 2],
     held: Option<Held>,
+    /// A button lift that Windows refused. Retried on every tick until accepted.
+    unreleased: Option<Physical>,
+    restore: Option<Restore>,
 }
 
 /// A logical primary button held by Android, released on lift or cancel.
@@ -28,6 +31,44 @@ struct Held {
     button: Physical,
     origin: POINT,
     at: POINT,
+}
+
+/// Returns the cursor to where it was before a completed mouse action. It is
+/// checked on later ticks, after Windows has had time to process the injected
+/// buttons, and abandoned as soon as anything else moved the cursor.
+#[derive(Clone, Copy)]
+struct Restore {
+    origin: POINT,
+    at: POINT,
+    button: Physical,
+    due: Instant,
+    expires: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RestoreStep {
+    Wait,
+    Move,
+    Drop,
+}
+
+const RESTORE_DELAY: Duration = Duration::from_millis(100);
+const RESTORE_LIMIT: Duration = Duration::from_secs(1);
+
+impl Restore {
+    fn step(&self, now: Instant, cursor: Option<POINT>, pressed: bool) -> RestoreStep {
+        if cursor != Some(self.at) {
+            RestoreStep::Drop
+        } else if now < self.due || pressed {
+            if now >= self.expires {
+                RestoreStep::Drop
+            } else {
+                RestoreStep::Wait
+            }
+        } else {
+            RestoreStep::Move
+        }
+    }
 }
 
 impl Input {
@@ -64,27 +105,29 @@ impl Input {
         }
     }
 
-    /// One logical secondary click at `point`. The cursor returns to a position
-    /// outside the output only after Windows has processed both button events.
+    /// One logical secondary click at `point`, injected as one ordered batch.
+    /// A cursor return is scheduled for a later tick.
     fn secondary(&mut self, display: [u16; 32], point: POINT) -> bool {
         let button = Button::Secondary.physical();
         if self.busy() || button.pressed() {
             return true;
         }
-        let Some(origin) = place(point) else {
+        let Some(current) = place(point) else {
             return false;
         };
-        if !send(&[button.down]) {
-            return false;
+        let origin = self.inherit_origin(current);
+        match send(&[button.down, button.up]) {
+            2 => {
+                self.schedule_restore(display, origin, point, button);
+                true
+            }
+            // Only the press was inserted: pair it so the button is never left down.
+            1 => {
+                self.lift(button);
+                false
+            }
+            _ => false,
         }
-        let processed = button.settled(true);
-        if !send(&[button.up]) {
-            return false;
-        }
-        if processed && button.settled(false) {
-            restore(display, origin, point);
-        }
-        true
     }
 
     /// Holds the logical primary button from a stationary Android hold until
@@ -96,10 +139,11 @@ impl Input {
                 if self.busy() || button.pressed() {
                     return true;
                 }
-                let Some(origin) = place(point) else {
+                let Some(current) = place(point) else {
                     return false;
                 };
-                if !send(&[button.down]) {
+                let origin = self.inherit_origin(current);
+                if send(&[button.down]) != 1 {
                     return false;
                 }
                 self.held = Some(Held {
@@ -121,11 +165,11 @@ impl Input {
                     return true;
                 };
                 let moved = held.at == point || move_to(point);
-                if !send(&[held.button.up]) {
+                if !self.lift(held.button) {
                     return false;
                 }
-                if moved && held.button.settled(false) {
-                    restore(display, held.origin, point);
+                if moved {
+                    self.schedule_restore(display, held.origin, point, held.button);
                 }
                 moved
             }
@@ -133,8 +177,72 @@ impl Input {
         }
     }
 
+    /// Lifts a physical button, remembering a refused lift for later ticks.
+    fn lift(&mut self, button: Physical) -> bool {
+        let lifted = send(&[button.up]) == 1;
+        self.unreleased = (!lifted).then_some(button);
+        lifted
+    }
+
+    /// Retries a refused lift and performs a due cursor return. Called on every
+    /// poll; it never waits for Windows.
+    pub fn tick(&mut self) {
+        if let Some(button) = self.unreleased.take() {
+            self.lift(button);
+        }
+        let Some(restore) = self.restore else {
+            return;
+        };
+        let mut cursor = POINT::default();
+        // Reads the physical cursor position into a local POINT.
+        let cursor = unsafe { GetPhysicalCursorPos(&mut cursor) }
+            .is_ok()
+            .then_some(cursor);
+        match restore.step(Instant::now(), cursor, restore.button.pressed()) {
+            RestoreStep::Wait => {}
+            RestoreStep::Drop => self.restore = None,
+            RestoreStep::Move => {
+                self.restore = None;
+                // Moves the cursor back to a position it held before this action.
+                let _ = unsafe { SetPhysicalCursorPos(restore.origin.x, restore.origin.y) };
+            }
+        }
+    }
+
+    /// A new action that starts where the previous one left the cursor keeps
+    /// that action's original position as its own return point.
+    fn inherit_origin(&mut self, current: POINT) -> POINT {
+        match self.restore.take() {
+            Some(restore) if restore.at == current => restore.origin,
+            _ => current,
+        }
+    }
+
+    /// Schedules a return only for cursors that started outside the output.
+    fn schedule_restore(&mut self, display: [u16; 32], origin: POINT, at: POINT, button: Physical) {
+        let (Some(first), Some(last)) = (
+            touch_point(display, 0, 0),
+            touch_point(display, u16::MAX, u16::MAX),
+        ) else {
+            return;
+        };
+        if inside(origin, first, last) {
+            return;
+        }
+        let now = Instant::now();
+        self.restore = Some(Restore {
+            origin,
+            at,
+            button,
+            due: now + RESTORE_DELAY,
+            expires: now + RESTORE_LIMIT,
+        });
+    }
+
     fn busy(&self) -> bool {
-        self.held.is_some() || self.contacts.iter().any(Option::is_some)
+        self.held.is_some()
+            || self.unreleased.is_some()
+            || self.contacts.iter().any(Option::is_some)
     }
 
     fn native(&mut self, slot: usize, phase: Phase, point: POINT) -> bool {
@@ -178,9 +286,10 @@ impl Input {
     }
 
     pub fn release(&mut self) {
-        if let Some(held) = self.held.take() {
-            // Lift in place. Cancellation never moves the cursor.
-            let _ = send(&[held.button.up]);
+        // Lift in place. Cancellation never moves the cursor, now or later.
+        self.restore = None;
+        if let Some(button) = self.held.take().map(|held| held.button).or(self.unreleased) {
+            self.lift(button);
         }
         if let Some(device) = self.device.take() {
             let mut frame = self
@@ -301,20 +410,6 @@ impl Physical {
         // Reads the asynchronous state of one physical button.
         unsafe { GetAsyncKeyState(i32::from(self.key.0)) as u16 & 0x8000 != 0 }
     }
-
-    /// Waits briefly until Windows has processed an injected transition.
-    fn settled(self, down: bool) -> bool {
-        let deadline = Instant::now() + Duration::from_millis(100);
-        loop {
-            if self.pressed() == down {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
 }
 
 /// Moves the cursor onto a validated output point and returns where it was.
@@ -333,25 +428,7 @@ fn move_to(point: POINT) -> bool {
             && cursor == point
             // A zero relative move delivers the new position as mouse input,
             // which drag operations and raw-input applications observe.
-            && send(&[MOUSEEVENTF_MOVE])
-    }
-}
-
-/// Returns the cursor only when it started outside the assigned output and
-/// nothing else moved it after the injected action.
-fn restore(display: [u16; 32], origin: POINT, at: POINT) {
-    let (Some(first), Some(last)) = (
-        touch_point(display, 0, 0),
-        touch_point(display, u16::MAX, u16::MAX),
-    ) else {
-        return;
-    };
-    let mut cursor = POINT::default();
-    unsafe {
-        if !inside(origin, first, last) && GetPhysicalCursorPos(&mut cursor).is_ok() && cursor == at
-        {
-            let _ = SetPhysicalCursorPos(origin.x, origin.y);
-        }
+            && send(&[MOUSEEVENTF_MOVE]) == 1
     }
 }
 
@@ -359,7 +436,8 @@ fn inside(point: POINT, first: POINT, last: POINT) -> bool {
     (first.x..=last.x).contains(&point.x) && (first.y..=last.y).contains(&point.y)
 }
 
-fn send(flags: &[MOUSE_EVENT_FLAGS]) -> bool {
+/// Injects mouse button transitions in order and returns how many Windows accepted.
+fn send(flags: &[MOUSE_EVENT_FLAGS]) -> usize {
     let events = flags
         .iter()
         .map(|&flags| INPUT {
@@ -373,7 +451,7 @@ fn send(flags: &[MOUSE_EVENT_FLAGS]) -> bool {
         })
         .collect::<Vec<_>>();
     // The events are fully initialized mouse inputs with relative zero motion.
-    unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) as usize == events.len() }
+    unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) as usize }
 }
 
 #[cfg(test)]
@@ -395,6 +473,44 @@ mod tests {
             (swapped.down, swapped.up),
             (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
         );
+    }
+
+    #[test]
+    fn cursor_return_waits_for_a_later_tick_and_yields_to_physical_input() {
+        let start = Instant::now();
+        let at = POINT { x: 2000, y: 300 };
+        let restore = Restore {
+            origin: POINT { x: 100, y: 100 },
+            at,
+            button: physical_button(Button::Secondary, false),
+            due: start + RESTORE_DELAY,
+            expires: start + RESTORE_LIMIT,
+        };
+        assert_eq!(restore.step(start, Some(at), false), RestoreStep::Wait);
+        let due = start + RESTORE_DELAY;
+        assert_eq!(restore.step(due, Some(at), true), RestoreStep::Wait);
+        assert_eq!(restore.step(due, Some(at), false), RestoreStep::Move);
+        // The PC mouse moved it, or the position is unknown: never move it back.
+        let moved = POINT { x: 2001, y: 300 };
+        assert_eq!(restore.step(due, Some(moved), false), RestoreStep::Drop);
+        assert_eq!(restore.step(due, None, false), RestoreStep::Drop);
+        // A button that stays down past the limit abandons the return.
+        let late = start + RESTORE_LIMIT;
+        assert_eq!(restore.step(late, Some(at), true), RestoreStep::Drop);
+    }
+
+    #[test]
+    fn a_refused_lift_blocks_new_actions_and_is_retried() {
+        let mut input = Input::default();
+        input.mode = Mode::Independent;
+        input.unreleased = Some(physical_button(Button::Primary, false));
+        assert!(input.busy());
+        // Busy input ignores actions before touching the cursor or buttons.
+        assert!(input.secondary([0; 32], POINT::default()));
+        assert!(input.primary([0; 32], Phase::Down, POINT::default()));
+        assert!(input.held.is_none());
+        // Avoid injecting a real lift from the test process.
+        input.unreleased = None;
     }
 
     #[test]

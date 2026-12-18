@@ -139,6 +139,7 @@ impl Stream {
     fn controls(&mut self) -> Result<()> {
         use super::touch::Mode;
         use crate::live::Control;
+        self.touch.tick();
         let gestures = self.codec.touches();
         if self.live
             && self.touch.mode == Mode::Independent
