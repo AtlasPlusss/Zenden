@@ -139,6 +139,7 @@ impl Stream {
     fn controls(&mut self) -> Result<()> {
         use super::touch::Mode;
         use crate::live::Control;
+        self.touch.tick();
         let gestures = self.codec.touches();
         if self.live
             && self.touch.mode == Mode::Independent
@@ -151,6 +152,9 @@ impl Stream {
                     break;
                 }
             }
+        } else if !gestures.is_empty() {
+            // Events that cannot be applied may include a lift: release held input.
+            self.touch.release();
         }
         match self.codec.control() {
             Some(Control::Resize(h)) => self.resize(h)?,

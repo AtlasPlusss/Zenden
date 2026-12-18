@@ -26,6 +26,7 @@ internal class ReceiverSession(
     private val onVideoSize: (Int, Int, Boolean) -> Unit,
     private val onVideoVisible: (Boolean) -> Unit,
     private val onGestures: (Boolean) -> Unit,
+    private val onGestureActions: () -> Unit,
     private val onFinished: () -> Unit,
 ) : Closeable {
     private val gate = Any()
@@ -177,11 +178,24 @@ internal class ReceiverSession(
         var sequence = 0L
         var nextHeight = 0
         var total = 0
+        var offeredActions = false
+        // Queued before the writer starts, the offer is the opening control record.
+        val gestures: (() -> Unit)? = if (pairingCache == null) null else ({
+            if (!offeredActions) {
+                offeredActions = true
+                queue.offer(AndroidUsbProtocol.ACTIONS_OFFER)
+            }
+            onGestures(true)
+        })
+        val actions: (() -> Unit)? = if (pairingCache == null) null else ({
+            if (!offeredActions) throw IOException("Unexpected gesture actions")
+            onGestureActions()
+        })
         try {
             while (!stopped) {
                 val initial = nextHeight
                 nextHeight = 0
-                total += decodeSegment(input, usbKey, mode, hd, initial, sequence) { height, next ->
+                total += decodeSegment(input, usbKey, mode, hd, initial, sequence, gestures, actions) { height, next ->
                     if (!hd || usbKey == null || pairingCache == null) throw IOException("Unexpected USB resize")
                     if (writer == null) {
                         val output = socket.getOutputStream()
@@ -211,7 +225,8 @@ internal class ReceiverSession(
 
     private fun decodeSegment(
         input: DataInputStream, usbKey: ByteArray?, mode: AndroidUsbProtocol.Mode,
-        hd: Boolean, initial: Int, start: Long, resize: (Int, Long) -> Unit,
+        hd: Boolean, initial: Int, start: Long,
+        gestures: (() -> Unit)?, actions: (() -> Unit)?, resize: (Int, Long) -> Unit,
     ): Int {
         val light = if (initial == 0) mode == AndroidUsbProtocol.Mode.FAST_LIGHT
             else initial == AndroidUsbProtocol.LIGHT_HEIGHT
@@ -225,8 +240,7 @@ internal class ReceiverSession(
         }
         val buffer = ByteArray(if (hd) AndroidUsbProtocol.HD_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
         fun readUnit(sequence: Long): Int? =
-            if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer,
-                if (pairingCache != null) ({ onGestures(true) }) else null)
+            if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer, gestures, actions)
             else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
 
         var firstSize: Int

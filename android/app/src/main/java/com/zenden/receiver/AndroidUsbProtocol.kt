@@ -27,7 +27,18 @@ internal object AndroidUsbProtocol {
     private const val HELLO_PHONE_CONTROL = 0x5a444138 // ZDA8
     private const val VIDEO = 0x5a445031 // ZDP1
     private const val FORMAT = 0x5a445231 // ZDR1
+    private const val ACTIONS = 0x5a444731 // ZDG1
     private val random = SecureRandom()
+
+    // Gesture mouse actions. The opening control record offers them; older hosts
+    // read it as a no-op release of the idle second contact. Only a host that
+    // answers with ZDG1 receives the action opcodes.
+    val ACTIONS_OFFER = byteArrayOf(21, 0x5a, 0x44, 0x47, 0x31)
+    const val CANCEL_CONTACTS = 22
+    const val SECONDARY_CLICK = 25
+    const val PRIMARY_DOWN = 26
+    const val PRIMARY_MOVE = 27
+    const val PRIMARY_UP = 28
 
     fun newKey(): ByteArray = ByteArray(16).also(random::nextBytes)
 
@@ -85,7 +96,10 @@ internal object AndroidUsbProtocol {
         output.flush()
     }
 
-    fun readUnit(input: DataInputStream, sequence: Long, buffer: ByteArray, gestures: (() -> Unit)? = null): Int? {
+    fun readUnit(
+        input: DataInputStream, sequence: Long, buffer: ByteArray,
+        gestures: (() -> Unit)? = null, actions: (() -> Unit)? = null,
+    ): Int? {
         val first = input.read()
         if (first == -1) return null
         var magic = first
@@ -102,6 +116,10 @@ internal object AndroidUsbProtocol {
                 return -height
             }
             throw IOException("Invalid USB video dimensions")
+        }
+        if (magic == ACTIONS && actions != null && receivedSequence == sequence && size == 0) {
+            actions()
+            return 0
         }
         if (magic != VIDEO || receivedSequence != sequence || size !in 0..buffer.size) {
             throw IOException("Invalid USB frame header")

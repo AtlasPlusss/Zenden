@@ -280,3 +280,11 @@ driver options file requesting two outputs. The desktop process refreshes that
 format only after the previous adapter has closed. Tests cover two to one, one
 to three, and preserving a custom file. The elevated helper can reuse a matching
 file and still creates its temporary configuration for a fresh multi-screen setup.
+
+TASK-036 adds opt-in mouse actions on a USB extension. A quick two-finger tap
+becomes a secondary click only after both contacts lift within the tap window.
+One finger held in place presses the primary button until lift or cancellation.
+Native pinch and the Android double-tap menu keep their existing paths. The
+Windows host injects the mouse actions on the assigned display and releases a
+held button when input is disabled or the session ends. These mouse actions
+can activate the target window. Physical end-to-end validation is pending.

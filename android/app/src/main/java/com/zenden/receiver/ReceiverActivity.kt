@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.PopupMenu
 import android.graphics.Color
 import android.graphics.Typeface
@@ -92,14 +93,16 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                 if (streaming && menu.visibility != View.VISIBLE) {
                     val point = videoPoint(event.x, event.y)
                     if (point != null && !remoteGestures) session?.tap(point.first, point.second)
-                    if (point != null && remoteGestures && event.downTime != forwardedDownTime) {
+                    if (point != null && remoteGestures && event.downTime != contacts.forwardedDownTime) {
                         session?.contact(16, point.first, point.second)
                         session?.contact(20, point.first, point.second)
                     }
                 }
                 return true
             }
-            override fun onLongPress(event: MotionEvent) { startPendingContact() }
+            override fun onLongPress(event: MotionEvent) {
+                if (remoteGestures) contacts.longPress()
+            }
             override fun onDoubleTap(event: MotionEvent): Boolean {
                 if (streaming) {
                     ignoreContactSequence = true
@@ -354,11 +357,30 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private var pendingMode: Mode? = null
     private var receivingWifi = false
     private var remoteGestures = false
-    private val contactIds = intArrayOf(-1, -1)
-    private data class PendingContact(val x: Float, val y: Float, val downTime: Long)
-    private var pendingContact: PendingContact? = null
     private var ignoreContactSequence = false
-    private var forwardedDownTime = -1L
+    private val expireContacts: Runnable = Runnable { contacts.expire(SystemClock.uptimeMillis()) }
+    private val contacts: TouchGestures by lazy {
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        TouchGestures(slop, object : TouchGestures.Output {
+            override fun send(opcode: Int, x: Float, y: Float) {
+                // Cancellation is valid only with an all-zero payload.
+                if (opcode == AndroidUsbProtocol.CANCEL_CONTACTS) return session?.contact(opcode) ?: Unit
+                if (video.width <= 0 || video.height <= 0) return
+                session?.contact(opcode, (x - video.left) / video.width, (y - video.top) / video.height)
+            }
+            override fun inside(x: Float, y: Float) = videoPoint(x, y) != null
+            override fun schedule(delayMillis: Long) {
+                touch.removeCallbacks(expireContacts)
+                touch.postDelayed(expireContacts, delayMillis)
+            }
+            override fun unschedule() {
+                if (::touch.isInitialized) touch.removeCallbacks(expireContacts)
+            }
+        })
+    }
+    private var remoteActions: Boolean
+        get() = contacts.actions
+        set(value) { contacts.actions = value }
 
     private fun videoPoint(x: Float, y: Float): Pair<Float, Float>? {
         if (video.width <= 0 || video.height <= 0 || x < video.left || x >= video.right ||
@@ -366,60 +388,30 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         return Pair((x - video.left) / video.width, (y - video.top) / video.height)
     }
 
-    private fun startPendingContact() {
-        val initial = pendingContact ?: return
-        pendingContact = null
-        val point = videoPoint(initial.x, initial.y) ?: return
-        forwardedDownTime = initial.downTime
-        session?.contact(16, point.first, point.second)
-    }
-
-    private fun cancelContacts() {
-        if (contactIds[1] >= 0 || (contactIds[0] >= 0 && pendingContact == null)) session?.contact(22)
-        contactIds.fill(-1)
-        pendingContact = null
-    }
+    private fun cancelContacts() = contacts.cancel()
 
     private fun sendContacts(event: MotionEvent): Boolean {
         if (!streaming || video.width == 0 || video.height == 0) return true
-        fun send(index: Int, slot: Int, opcode: Int) {
-            session?.contact(opcode + slot,
-                (event.getX(index) - video.left) / video.width,
-                (event.getY(index) - video.top) / video.height)
+        fun pointers(sample: Int = -1) = List(event.pointerCount) { i ->
+            TouchGestures.Pointer(event.getPointerId(i),
+                if (sample < 0) event.getX(i) else event.getHistoricalX(i, sample),
+                if (sample < 0) event.getY(i) else event.getHistoricalY(i, sample))
         }
         val index = event.actionIndex
+        val pointer = TouchGestures.Pointer(event.getPointerId(index), event.getX(index), event.getY(index))
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val primary = event.actionMasked == MotionEvent.ACTION_DOWN
-                if (primary) cancelContacts() else startPendingContact()
-                val slot = contactIds.indexOf(-1)
-                if (slot >= 0 && videoPoint(event.getX(index), event.getY(index)) != null) {
-                    contactIds[slot] = event.getPointerId(index)
-                    if (primary) pendingContact = PendingContact(event.x, event.y, event.downTime)
-                    else send(index, slot, 16)
-                }
-            }
+            MotionEvent.ACTION_DOWN -> contacts.down(pointer, event.downTime)
+            MotionEvent.ACTION_POINTER_DOWN -> contacts.pointerDown(pointer, event.eventTime)
             MotionEvent.ACTION_MOVE -> {
-                pendingContact?.let { initial ->
-                    val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
-                    val dx = event.x - initial.x
-                    val dy = event.y - initial.y
-                    if (dx * dx + dy * dy > slop * slop) startPendingContact()
+                // Batched samples keep their own times and positions.
+                for (sample in 0 until event.historySize) {
+                    contacts.sample(pointers(sample), event.getHistoricalEventTime(sample))
                 }
-                contactIds.forEachIndexed { slot, id ->
-                    val position = if (id >= 0) event.findPointerIndex(id) else -1
-                    if (position >= 0 && (slot != 0 || pendingContact == null)) send(position, slot, 18)
-                }
+                contacts.move(pointers(), event.eventTime)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val slot = contactIds.indexOf(event.getPointerId(index))
-                if (slot >= 0) {
-                    if (slot != 0 || pendingContact == null) send(index, slot, 20)
-                    if (slot == 0) pendingContact = null
-                    contactIds[slot] = -1
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> cancelContacts()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                contacts.lift(pointers(), pointer.id, event.eventTime)
+            MotionEvent.ACTION_CANCEL -> contacts.cancel()
         }
         return true
     }
@@ -475,7 +467,14 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             onGestures = { enabled -> runOnUiThread {
                 if (generation == token && !stopping) {
                     remoteGestures = enabled
+                    if (!enabled) {
+                        cancelContacts()
+                        remoteActions = false
+                    }
                 }
+            } },
+            onGestureActions = { runOnUiThread {
+                if (generation == token && !stopping) remoteActions = true
             } },
             onFinished = {
                 runOnUiThread {
@@ -485,6 +484,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         session = null
                         receivingWifi = false
                         remoteGestures = false
+                        remoteActions = false
                         stopping = false
                         pairing.text = ""
                         pairing.visibility = View.GONE
@@ -707,4 +707,5 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
 }
