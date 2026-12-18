@@ -24,6 +24,7 @@ struct Queue {
     height: Option<usize>,
     phone_quality: Option<bool>,
     phone_controls: bool,
+    gesture_actions: bool,
     input: Option<Frame>,
     output: Option<Frame>,
     replaced: u64,
@@ -49,8 +50,23 @@ pub(crate) enum Touch {
         x: u16,
         y: u16,
     },
+    /// One logical secondary mouse click, available after gesture actions are negotiated.
+    Secondary {
+        x: u16,
+        y: u16,
+    },
+    /// The logical primary mouse button held by a stationary Android hold.
+    Primary {
+        phase: Phase,
+        x: u16,
+        y: u16,
+    },
     Cancel,
 }
+
+/// The opening control record of a gesture session that offers mouse actions.
+/// Hosts without actions parse it as a no-op release of the inactive contact 1.
+const ACTIONS_OFFER: [u8; 5] = [21, b'Z', b'D', b'G', b'1'];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -445,19 +461,26 @@ fn control_record(packet: [u8; 5]) -> Option<Control> {
     }
 }
 
-fn touch_record([opcode, a, b, c, d]: [u8; 5]) -> Option<Touch> {
+fn touch_record([opcode, a, b, c, d]: [u8; 5], actions: bool) -> Option<Touch> {
+    let x = u16::from_be_bytes([a, b]);
+    let y = u16::from_be_bytes([c, d]);
     let phase = match opcode {
         16..=17 => Phase::Down,
         18..=19 => Phase::Move,
         20..=21 => Phase::Up,
         22 if [a, b, c, d] == [0; 4] => return Some(Touch::Cancel),
+        25 if actions => return Some(Touch::Secondary { x, y }),
+        26..=28 if actions => {
+            let phase = [Phase::Down, Phase::Move, Phase::Up][usize::from(opcode - 26)];
+            return Some(Touch::Primary { phase, x, y });
+        }
         _ => return None,
     };
     Some(Touch::Contact {
         slot: usize::from(opcode & 1),
         phase,
-        x: u16::from_be_bytes([a, b]),
-        y: u16::from_be_bytes([c, d]),
+        x,
+        y,
     })
 }
 
@@ -477,6 +500,8 @@ fn interactive_session(
             .spawn_scoped(scope, || {
                 let mut packet = [0; 5];
                 let mut offset = 0;
+                let mut opening = true;
+                let mut actions = false;
                 while !finished.load(Ordering::Acquire) {
                     match incoming.read(&mut packet[offset..]) {
                         Ok(0) => break,
@@ -503,9 +528,14 @@ fn interactive_session(
                     if queue.stopped {
                         break;
                     }
+                    if gestures && std::mem::take(&mut opening) && packet == ACTIONS_OFFER {
+                        actions = true;
+                        queue.gesture_actions = true;
+                        continue;
+                    }
                     if let Some(command) = control_record(packet) {
                         queue.control = Some((command, Instant::now()));
-                    } else if gestures && let Some(event) = touch_record(packet) {
+                    } else if gestures && let Some(event) = touch_record(packet, actions) {
                         if queue.touches.len() >= 64 {
                             queue.touches.clear();
                             queue.touches.push_back((Touch::Cancel, Instant::now()));
@@ -536,6 +566,15 @@ fn format_header(sequence: u64, settings: Settings) -> [u8; 24] {
     header
 }
 
+/// Accepts a receiver's gesture action offer. Only a receiver that sent the
+/// offer gets this record. It uses the next video sequence without consuming it.
+fn actions_header(sequence: u64) -> [u8; 16] {
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(b"ZDG1");
+    header[4..12].copy_from_slice(&sequence.to_be_bytes());
+    header
+}
+
 fn encode_live(
     mailbox: &Mailbox,
     stream: impl Write,
@@ -550,17 +589,24 @@ fn encode_live(
     let mut previous = None;
     let mut announce = true;
     let mut last_change = None;
+    let mut actions_accepted = false;
     loop {
         let input = next_input(mailbox, Some(Duration::from_millis(500)))?;
         if matches!(input, Input::Stopped) {
             return Ok(());
         }
-        let (height, generation) = {
+        let (height, generation, actions) = {
             let mut q = mailbox.0.lock().map_err(|_| failure("USB queue failed"))?;
             let allowed = last_change
                 .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(500));
-            (if allowed { q.height.take() } else { None }, q.generation)
+            let height = if allowed { q.height.take() } else { None };
+            (height, q.generation, q.gesture_actions)
         };
+        if gestures && actions && !actions_accepted {
+            writer.write_all(&actions_header(sequence))?;
+            writer.flush()?;
+            actions_accepted = true;
+        }
         if let Some(h) = height
             && h != settings.height
         {
@@ -847,7 +893,7 @@ mod tests {
     #[test]
     fn accepts_only_two_contacts_and_valid_touch_transitions() {
         assert_eq!(
-            touch_record([16, 0, 5, 255, 255]),
+            touch_record([16, 0, 5, 255, 255], false),
             Some(Touch::Contact {
                 slot: 0,
                 phase: Phase::Down,
@@ -856,7 +902,7 @@ mod tests {
             })
         );
         assert_eq!(
-            touch_record([19, 0, 0, 0, 0]),
+            touch_record([19, 0, 0, 0, 0], false),
             Some(Touch::Contact {
                 slot: 1,
                 phase: Phase::Move,
@@ -865,7 +911,7 @@ mod tests {
             })
         );
         assert_eq!(
-            touch_record([21, 0, 0, 0, 0]),
+            touch_record([21, 0, 0, 0, 0], false),
             Some(Touch::Contact {
                 slot: 1,
                 phase: Phase::Up,
@@ -873,9 +919,161 @@ mod tests {
                 y: 0
             })
         );
-        assert_eq!(touch_record([22, 0, 0, 0, 0]), Some(Touch::Cancel));
-        assert_eq!(touch_record([22, 0, 1, 0, 0]), None);
-        assert_eq!(touch_record([23, 0, 0, 0, 0]), None);
+        assert_eq!(touch_record([22, 0, 0, 0, 0], false), Some(Touch::Cancel));
+        assert_eq!(touch_record([22, 0, 1, 0, 0], false), None);
+        assert_eq!(touch_record([23, 0, 0, 0, 0], false), None);
+    }
+
+    #[test]
+    fn mouse_actions_require_the_negotiated_offer() {
+        for opcode in 23..=29 {
+            assert_eq!(touch_record([opcode, 0, 1, 0, 2], false), None);
+        }
+        for opcode in [23, 24, 29] {
+            assert_eq!(touch_record([opcode, 0, 1, 0, 2], true), None);
+        }
+        assert_eq!(
+            touch_record([25, 128, 0, 0, 2], true),
+            Some(Touch::Secondary { x: 32768, y: 2 })
+        );
+        for (opcode, phase) in [(26, Phase::Down), (27, Phase::Move), (28, Phase::Up)] {
+            assert_eq!(
+                touch_record([opcode, 0, 1, 255, 255], true),
+                Some(Touch::Primary {
+                    phase,
+                    x: 1,
+                    y: 65535
+                })
+            );
+        }
+        // Hosts without actions parse the offer as a release of the idle contact 1.
+        assert!(matches!(
+            touch_record(ACTIONS_OFFER, false),
+            Some(Touch::Contact {
+                slot: 1,
+                phase: Phase::Up,
+                ..
+            })
+        ));
+        let header = actions_header(7);
+        assert_eq!(&header[..4], b"ZDG1");
+        assert_eq!(header[4..12], 7u64.to_be_bytes());
+        assert_eq!(header[12..], [0; 4]);
+    }
+
+    /// Runs a gesture-capable live session against a fake receiver that sends
+    /// `records` after the first format announcement. Returns whether the host
+    /// accepted actions and the touch events it queued.
+    fn gesture_session(records: &[[u8; 5]]) -> Result<(bool, Vec<Touch>)> {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_secs(6)))?;
+        let (server, _) = listener.accept()?;
+        let worker = Worker::spawn(
+            move |m| interactive_session(m, server, SMOOTH_SETTINGS, true),
+            None,
+        )?;
+        worker.offer((
+            Image {
+                width: HD_WIDTH,
+                height: HD_HEIGHT,
+                pixels: vec![90; HD_WIDTH * HD_HEIGHT * 4],
+            },
+            Instant::now(),
+        ))?;
+        let mut header = [0; 16];
+        client.read_exact(&mut header)?;
+        assert_eq!(&header[..4], b"ZDR1");
+        let mut size = [0; 8];
+        client.read_exact(&mut size)?;
+        assert_eq!(size[0] & 0x80, 0x80, "gesture bit");
+        for record in records {
+            client.write_all(record)?;
+        }
+        // Drain promptly: the host collapses touches older than 350 ms to Cancel.
+        let mut touches = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            touches.extend(worker.touches());
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut accepted = false;
+        let mut next = 0u64;
+        let mut body = Vec::new();
+        // The first frame and two later records: heartbeats or the acknowledgement.
+        for _ in 0..3 {
+            client.read_exact(&mut header)?;
+            let len = u32::from_be_bytes(header[12..].try_into().unwrap()) as usize;
+            assert_eq!(header[4..12], next.to_be_bytes());
+            match &header[..4] {
+                b"ZDG1" => {
+                    assert_eq!(len, 0);
+                    assert!(!accepted, "single acknowledgement");
+                    accepted = true;
+                }
+                b"ZDP1" => {
+                    body.resize(len, 0);
+                    client.read_exact(&mut body)?;
+                    next += u64::from(len > 0);
+                }
+                other => panic!("unexpected record {other:?}"),
+            }
+        }
+        let thread = worker.stop().unwrap();
+        drop(client);
+        thread.join().unwrap();
+        Ok((accepted, touches))
+    }
+
+    #[test]
+    fn gesture_actions_are_acknowledged_only_after_an_opening_offer() -> Result<()> {
+        let click = [25, 0, 10, 0, 20];
+        let hold = [[26, 0, 1, 0, 1], [27, 0, 2, 0, 2], [28, 0, 3, 0, 3]];
+        let (accepted, touches) =
+            gesture_session(&[ACTIONS_OFFER, click, hold[0], hold[1], hold[2]])?;
+        assert!(accepted);
+        assert_eq!(
+            touches,
+            [
+                Touch::Secondary { x: 10, y: 20 },
+                Touch::Primary {
+                    phase: Phase::Down,
+                    x: 1,
+                    y: 1
+                },
+                Touch::Primary {
+                    phase: Phase::Move,
+                    x: 2,
+                    y: 2
+                },
+                Touch::Primary {
+                    phase: Phase::Up,
+                    x: 3,
+                    y: 3
+                },
+            ]
+        );
+
+        // A current receiver never offers: no new record, contacts unchanged.
+        let down = [16, 0, 1, 0, 1];
+        let (accepted, touches) = gesture_session(&[down])?;
+        assert!(!accepted);
+        let contact = Touch::Contact {
+            slot: 0,
+            phase: Phase::Down,
+            x: 1,
+            y: 1,
+        };
+        assert_eq!(touches, [contact]);
+
+        // A late offer is an ordinary contact record and grants nothing, so
+        // an action opcode still ends the control lane.
+        let (accepted, touches) = gesture_session(&[down, ACTIONS_OFFER, click, down])?;
+        assert!(!accepted);
+        assert_eq!(touches.len(), 2);
+        assert_eq!(touches[0], contact);
+        Ok(())
     }
 
     #[test]

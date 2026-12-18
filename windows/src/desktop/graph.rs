@@ -151,6 +151,9 @@ impl Stream {
                     break;
                 }
             }
+        } else if !gestures.is_empty() {
+            // Events that cannot be applied may include a lift: release held input.
+            self.touch.release();
         }
         match self.codec.control() {
             Some(Control::Resize(h)) => self.resize(h)?,
