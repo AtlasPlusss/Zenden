@@ -264,3 +264,10 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, fix/task-035-virtual-display-count from
   TASK-034 9876bf7. Driver options recovery and validation.
+
+## Phone gesture actions — TASK-036
+
+- Master Agent and Claude worker in the primary worktree on
+  feature/task-036-phone-gesture-actions from develop 1454331. Android gesture
+  recognition and Windows USB input. The Master owns protocol documentation,
+  final validation, and the PR.

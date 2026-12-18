@@ -57,14 +57,10 @@ const RESTORE_LIMIT: Duration = Duration::from_secs(1);
 
 impl Restore {
     fn step(&self, now: Instant, cursor: Option<POINT>, pressed: bool) -> RestoreStep {
-        if cursor != Some(self.at) {
+        if now >= self.expires || cursor != Some(self.at) {
             RestoreStep::Drop
         } else if now < self.due || pressed {
-            if now >= self.expires {
-                RestoreStep::Drop
-            } else {
-                RestoreStep::Wait
-            }
+            RestoreStep::Wait
         } else {
             RestoreStep::Move
         }
@@ -497,6 +493,7 @@ mod tests {
         // A button that stays down past the limit abandons the return.
         let late = start + RESTORE_LIMIT;
         assert_eq!(restore.step(late, Some(at), true), RestoreStep::Drop);
+        assert_eq!(restore.step(late, Some(at), false), RestoreStep::Drop);
     }
 
     #[test]

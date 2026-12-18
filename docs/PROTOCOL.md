@@ -159,6 +159,15 @@ unsigned 16-bit coordinates. Opcode 22 with four zeros cancels all contacts.
 The host enables input explicitly per assigned USB extension. It cancels stale
 or overflowing contact queues and releases injected input when a session ends.
 
+After the USB format advertises gestures, Android can offer mouse actions as
+its first control record, `[21, 'Z', 'D', 'G', '1']`. A gesture-capable host
+without mouse actions treats this as the release of an unused second contact.
+A host that accepts the offer replies once with a `ZDG1` record at the next
+video sequence with a zero-length payload. The reply does not consume a
+sequence. After the reply, opcode `25` carries a secondary click and `26`–`28`
+carry primary down, move, and up. Each uses the same two big-endian normalized
+coordinates as native touch. Cancel opcode `22` releases any held button.
+
 ## Local Wi-Fi
 
 Android listens on its private Wi-Fi IPv4 address at TCP 7802 only after an

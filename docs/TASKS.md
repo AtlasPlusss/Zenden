@@ -260,6 +260,14 @@ emulator receiver is a parallel interoperability diagnostic.
 - Refresh a stale Zenden-format driver options file before starting an adapter.
   Preserve custom driver settings and test transitions between monitor counts.
 
+## TASK-036 — Add secondary click and held primary input
+
+- P1, IN_REVIEW. Master Agent and Claude worker, feature/task-036-phone-gesture-actions
+  from develop 1454331.
+- A quick stationary two-finger tap sends one secondary click on the assigned
+  USB display. A stationary one-finger hold presses the primary mouse button
+  until lift or cancellation. Preserve native pinch and the Android double-tap menu.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review
