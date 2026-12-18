@@ -249,6 +249,11 @@ emulator receiver is a parallel interoperability diagnostic.
 - Use an inline gesture toggle and offer a borderless resizable phone viewer
   through an explicitly labeled button in the device panel.
 
+## TASK-034 — Keep the extension status label stable
+
+- P2, IN_REVIEW. Master Agent, fix/task-034-stable-display-label from develop 5f6f569.
+- Keep transient Windows display paths out of the extension status shown to users.
+
 ## Parallelism and ownership
 
 Master owns shared contracts, Cargo files and central docs. A QA specialist may review
