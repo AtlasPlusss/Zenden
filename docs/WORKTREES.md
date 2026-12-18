@@ -259,3 +259,8 @@ detached worktree was observed and left untouched.
 
 - Master Agent, primary worktree, fix/task-034-stable-display-label from develop
   5f6f569. Desktop extension status text.
+
+## Virtual monitor count recovery — TASK-035
+
+- Master Agent, primary worktree, fix/task-035-virtual-display-count from
+  TASK-034 9876bf7. Driver options recovery and validation.

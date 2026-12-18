@@ -1,9 +1,11 @@
 use std::ffi::c_void;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::mem::size_of;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -240,6 +242,19 @@ impl DisplayBroker {
     }
 
     pub(crate) fn start(self: &std::rc::Rc<Self>, count: u8) -> Result<DisplayProcess> {
+        self.start_with(count, || {
+            if package::DRIVER.is_empty() {
+                MonitorOptions::refresh(Path::new(MonitorOptions::DIR), count)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn start_with(
+        self: &std::rc::Rc<Self>,
+        count: u8,
+        prepare: impl FnOnce() -> Result<()>,
+    ) -> Result<DisplayProcess> {
         if count == 0 {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
@@ -257,6 +272,7 @@ impl DisplayBroker {
                     "La pantalla anterior se está cerrando. Vuelve a intentarlo.",
                 ));
             }
+            prepare()?;
             ResetEvent(HANDLE(self.idle.as_raw_handle()))?;
             ResetEvent(HANDLE(self.ready.as_raw_handle()))?;
             ReleaseSemaphore(HANDLE(self.request.as_raw_handle()), i32::from(count), None)?;
@@ -305,20 +321,72 @@ fn event_names(nonce: &str) -> (HSTRING, HSTRING) {
     )
 }
 
-// MttVDD reads its monitor count once during adapter startup. Use its legacy
-// option.txt fallback only in a new directory. Never rewrite an existing configuration.
+// MttVDD reads its monitor count once during adapter startup. Only the desktop
+// process can refresh an existing Zenden-format file before requesting an adapter.
 struct MonitorOptions(String);
 impl MonitorOptions {
     const DIR: &'static str = r"C:\VirtualDisplayDriver";
     const FILE: &'static str = r"C:\VirtualDisplayDriver\option.txt";
+    fn contents(count: u8) -> String {
+        format!("{count}\n1280,720,60\n1920,1080,60\n")
+    }
+
+    fn existing_count(directory: &Path) -> io::Result<Option<u8>> {
+        const REPARSE_POINT: u32 = 0x400;
+        let read_count = || -> io::Result<Option<u8>> {
+            let dir = fs::symlink_metadata(directory)?;
+            let file = directory.join("option.txt");
+            let metadata = fs::symlink_metadata(&file)?;
+            if !dir.is_dir()
+                || !metadata.is_file()
+                || (dir.file_attributes() | metadata.file_attributes()) & REPARSE_POINT != 0
+                || metadata.len() > 64
+            {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(file)?.take(64).read_to_end(&mut bytes)?;
+            Ok(std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| text.lines().next())
+                .and_then(|line| line.parse::<u8>().ok())
+                .filter(|&count| count > 0 && Self::contents(count).as_bytes() == bytes))
+        };
+        match read_count() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result,
+        }
+    }
+
+    fn refresh(directory: &Path, count: u8) -> Result<()> {
+        if !Self::existing_count(directory)?.is_some_and(|old| old != count) {
+            return Ok(());
+        }
+        let mut nonce = [0_u8; 16];
+        // The system RNG fills this bounded name buffer.
+        unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
+        let suffix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let temp = directory.join(format!(".zenden-{suffix}.tmp"));
+        let mut file = fs::File::create_new(&temp)?;
+        let result = file.write_all(Self::contents(count).as_bytes());
+        drop(file);
+        let result = result.and_then(|()| fs::rename(&temp, directory.join("option.txt")));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result.map_err(Error::from)
+    }
+
     fn create(count: u8) -> Result<Option<Self>> {
-        use std::io::Write;
         if count == 1 || !package::DRIVER.is_empty() {
+            return Ok(None);
+        }
+        if Self::existing_count(Path::new(Self::DIR))? == Some(count) {
             return Ok(None);
         }
         fs::create_dir(Self::DIR)?;
         let mut file = fs::File::create_new(Self::FILE)?;
-        let options = Self(format!("{count}\n1280,720,60\n1920,1080,60\n"));
+        let options = Self(Self::contents(count));
         file.write_all(options.0.as_bytes())?;
         Ok(Some(options))
     }
@@ -493,6 +561,26 @@ unsafe extern "system" fn on_created(
 mod tests {
     use super::*;
     #[test]
+    fn refreshes_a_stale_zenden_monitor_count_and_preserves_custom_options() -> Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("zenden-monitor-options-{}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let path = directory.join("option.txt");
+        fs::write(&path, MonitorOptions::contents(2))?;
+        MonitorOptions::refresh(&directory, 1)?;
+        assert_eq!(MonitorOptions::existing_count(&directory)?, Some(1));
+        MonitorOptions::refresh(&directory, 3)?;
+        assert_eq!(MonitorOptions::existing_count(&directory)?, Some(3));
+        let custom = "2\n2560,1440,60\n";
+        fs::write(&path, custom)?;
+        MonitorOptions::refresh(&directory, 1)?;
+        assert_eq!(fs::read_to_string(&path)?, custom);
+        fs::remove_file(path)?;
+        fs::remove_dir(directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn reuse_helper_for_one_then_three_screens() -> Result<()> {
         let nonce = format!("{:032x}", std::process::id());
         let (stop_name, ready_name) = event_names(&nonce);
@@ -537,7 +625,7 @@ mod tests {
         });
         assert!(broker.start(0).is_err());
         for count in [1, 3] {
-            let session = broker.start(count)?;
+            let session = broker.start_with(count, || Ok(()))?;
             let deadline = Instant::now() + Duration::from_secs(3);
             while !session.ready()? {
                 assert!(Instant::now() < deadline);
