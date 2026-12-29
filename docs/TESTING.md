@@ -106,8 +106,16 @@ extended display, 30 s per mode:
 
 The 60 FPS mode delivered about half its target, but the test video was most likely
 30 FPS content and Windows Graphics Capture only delivers changed frames, so this run
-does not isolate the software path as the cause. Repeat with content that changes at
-60 FPS or more. **NOT_EXECUTED:** end-to-end latency; the current build has no
+does not isolate the software path as the cause. A repeat on 2026-12-29 with a page that
+moves on every refresh (same software path, an installed pre-redesign build) reached
+58–59 FPS in the app log (SurfaceFlinger: 1737 frames, 176 dropped in the window) at
+10.2 % host CPU (82 % of one core), 97 MB and 3.9 % GPU, phone app 49 % CPU. That is
+the 720p60 reference for phase 1: the software path keeps up but costs most of a core. 
+The GPU path (`b376830`, NVENC H.264 on the GTX 1650, same page and phone) measured
+0.8 % host CPU (6.2 % of one core, down from 82 %), 92 MB, 13.1 % GPU (3D 3.7 % for
+the frame copy, video encode 10.5 %), 59 FPS in the app log, phone app 52 % CPU.
+SurfaceFlinger counted 1608 frames and 282 dropped against 176 on the software path;
+the extra drops are not explained yet. **NOT_EXECUTED:** end-to-end latency; the current build has no
 instrument for it. Phase 1 adds one.
 
 ### Hardware video engine diagnostic
