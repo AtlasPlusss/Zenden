@@ -1,6 +1,5 @@
 package com.zenden.receiver
 
-import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
@@ -44,9 +43,9 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
     private var options = false
     private var fill = false
     private var videoAspect = SyntheticProtocol.WIDTH.toFloat() / SyntheticProtocol.HEIGHT
-    private var videoHeightPx = 0
     private var remoteGestures = false
     private var ignoreContactSequence = false
+    private var request: ((Boolean) -> Unit)? = null
 
     private val expireContacts: Runnable = Runnable { contacts.expire(SystemClock.uptimeMillis()) }
     private val contacts: TouchGestures = TouchGestures(
@@ -122,7 +121,8 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
             if (receivingWifi) { setOptions(false); session?.endVideo() } else stopSession("Transmisión detenida.")
         }
         @JavascriptInterface fun resume() = ui { setOptions(false) }
-        @JavascriptInterface fun resolution() = ui { session?.resolution(nextHeight(videoHeightPx)) }
+        @JavascriptInterface fun resolution(height: Int) = ui { session?.resolution(height) }
+        @JavascriptInterface fun answer(accept: Boolean) = ui { finishRequest(accept) }
         @JavascriptInterface fun fill(on: Boolean) = ui { fill = on; layoutVideo() }
     }
 
@@ -141,6 +141,7 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
 
     fun onStop() {
         foreground = false
+        finishRequest(false)
         pendingMode = null
         cancelSession()
         showVideo(false)
@@ -200,11 +201,10 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
             wifi,
             onStatus = { message -> current { emit("status", "text" to message) } },
             onVideoSize = { width, height, interactive -> current {
-                videoHeightPx = height
                 videoAspect = width.toFloat() / height
                 layoutVideo()
                 emit("video", "width" to width, "height" to height, "interactive" to interactive,
-                    "next" to nextHeight(height))
+                    "full" to (session?.supportsFull == true))
             } },
             onVideoVisible = { visible -> current { showVideo(visible) } },
             onGestures = { enabled -> current {
@@ -237,21 +237,23 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
 
     private fun waitForWifi(wifi: WifiPairing) {
         emit("status", "text" to "En el PC, cambia el botón de arriba a Wi-Fi y selecciona este dispositivo.")
-        // shortcut: native dialog until the web Solicitud screen exists (phase 3 UI work).
         wifi.confirm = { code, answer ->
             main.post {
                 if (!foreground || activity.isFinishing) return@post answer(false)
-                val prompt = AlertDialog.Builder(activity)
-                    .setTitle("¿Vincular con el PC?")
-                    .setMessage("Compara este código con el que muestra Zenden en Windows. Acepta solo si coinciden.\n\n$code")
-                    .setNegativeButton("Rechazar") { _, _ -> answer(false) }
-                    .setPositiveButton("Vincular") { _, _ -> answer(true) }
-                    .setOnCancelListener { answer(false) }
-                    .create()
-                prompt.show()
-                main.postDelayed({ if (prompt.isShowing) { answer(false); prompt.dismiss() } }, 29_000)
+                finishRequest(false)
+                request = answer
+                emit("request", "code" to code)
+                // The PC gives up after 30 s; decline just before it does.
+                main.postDelayed({ if (request === answer) finishRequest(false) }, 29_000)
             }
         }
+    }
+
+    private fun finishRequest(accept: Boolean) {
+        val answer = request ?: return
+        request = null
+        answer(accept)
+        emit("request", "code" to null)
     }
 
     private fun stopSession(message: String) {
@@ -294,14 +296,6 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
         // The page receives touches only while its options sheet is open.
         touch.visibility = if (visible) View.GONE else View.VISIBLE
         emit("options", "open" to visible)
-    }
-
-    /// Cycles 540p, 720p and, when this device decodes it, 1080p.
-    private fun nextHeight(current: Int): Int = when (current) {
-        AndroidUsbProtocol.LIGHT_HEIGHT -> AndroidUsbProtocol.HD_HEIGHT
-        AndroidUsbProtocol.HD_HEIGHT ->
-            if (session?.supportsFull == true) AndroidUsbProtocol.FULL_HEIGHT else AndroidUsbProtocol.LIGHT_HEIGHT
-        else -> AndroidUsbProtocol.LIGHT_HEIGHT
     }
 
     private fun layoutVideo() {
