@@ -1,5 +1,15 @@
 # Initial architecture assessment
 
+## Zenden 2.0 target (approved 2026-12-28)
+
+See [REDESIGN.md](REDESIGN.md) and [ADR-002](decisions/ADR-002-hardware-video-engine.md).
+The extension pipeline becomes: MttVDD virtual monitor → Windows Graphics Capture
+(D3D11 texture) → GPU BGRA→NV12 conversion → Media Foundation hardware encoder →
+USB (adb forward) or Wi-Fi (UDP, TCP fallback) → Android `MediaCodec` low-latency
+decode to a `SurfaceView`. The virtual monitor outlives transport drops for a
+configurable grace period. The Rust engine is a library; Tauri 2 provides the desktop
+and Android UIs. The sections below describe the original assessment.
+
 The [product goal](PRODUCT.md) is Windows desktop extension onto up to two mobile
 displays. The desktop streaming diagnostics described below validate the video path.
 

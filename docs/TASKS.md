@@ -11,6 +11,13 @@
 | TASK-015 · Build the Windows and Android USB preview | IN_REVIEW | Create a virtual display per Android USB session, select it for capture, render it on the paired device and remove it on Stop. Two separately launched sessions use distinct display slots. Owner runs interactive acceptance. |
 | TASK-016 · Simplify USB discovery and playback | IN_REVIEW | Detect the Android receiver without entering a code, keep explicit source selection on Windows and provide immersive Android playback with double-tap controls. |
 
+## Zenden 2.0 redesign
+
+| Task | Status | Acceptance |
+| --- | --- | --- |
+| TASK-037 · Phase 0: plan, scope docs and baseline | IN_PROGRESS | Plan, scope and ADR-002 merged into develop. Codec baseline recorded. The end-to-end USB baseline is NOT_EXECUTED until a phone is connected. |
+| TASK-038 · Phase 1: hardware video engine | PLANNED | See [ADR-002](decisions/ADR-002-hardware-video-engine.md) and [REDESIGN.md](REDESIGN.md). |
+
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
 toolchain assessment, reuse decisions and acceptance checks. The approved Android
 emulator receiver is a parallel interoperability diagnostic.

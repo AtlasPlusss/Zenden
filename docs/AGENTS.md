@@ -40,6 +40,19 @@ Audio, file transfer, Internet connectivity,
 external servers, cloud, accounts, payments, recording and full cross-platform support
 are unconfirmed. Do not implement them by assumption.
 
+On 2026-12-28 the owner approved the Zenden 2.0 redesign in [REDESIGN.md](REDESIGN.md),
+which supersedes the conflicting statements above and below:
+- Tauri 2 for the desktop UI and for a full Android app that replaces the Kotlin receiver
+  (native plugin for video, touch and background service). The Rust engine stays
+  independent of the UI.
+- Two functions in this order: extend the Windows desktop to the phone, then view the
+  phone on the PC. Mirroring the PC screen to the phone is discarded.
+- User-selectable codec/encoder, automatic USB/Wi-Fi discovery and app launch, Wi-Fi
+  over UDP with TCP fallback, and the light, dark and EVA themes from the Figma design.
+- Later approved features: PC audio on the phone, Windows-to-Android mouse and keyboard
+  control, and automatic updates. Updates are the only approved Internet use.
+Follow the phase order in REDESIGN.md.
+
 ## Autonomy and approval boundaries
 
 Authorized: inspect/read, document, create development branches and worktrees, assign
