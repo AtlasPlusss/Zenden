@@ -210,17 +210,17 @@ impl Stream {
         let elapsed = now.duration_since(last).as_secs_f64();
         if elapsed >= 1.0 {
             self.sample = Some((now, total));
-            self.metrics = format!(
-                "{:.0} FPS · {replaced} descartados",
-                (total - previous) as f64 / elapsed
-            );
+            // Most useful first: the panel cuts the end of long lines.
+            let path = if self.codec.encoder().is_some() {
+                "GPU"
+            } else {
+                "CPU"
+            };
+            self.metrics = format!("{:.0} FPS · {path}", (total - previous) as f64 / elapsed);
             if let Some(latency) = self.codec.latency() {
                 self.metrics += &format!(" · {} ms", latency.as_millis());
             }
-            self.metrics += match self.codec.encoder() {
-                Some(_) => " · GPU",
-                None => " · CPU",
-            };
+            self.metrics += &format!(" · {replaced} desc.");
         }
         Ok(true)
     }
