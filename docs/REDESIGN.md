@@ -200,6 +200,9 @@ anterior funciona, salvo las marcadas como paralelas.
   baja latencia, sin B-frames; CPU como respaldo.
 - Detección de encoders disponibles y negociación de códec con el teléfono
   (H.264, HEVC, AV1 si ambos lo soportan; Automático por defecto).
+  *Decidido el 2026-12-29:* la elección y negociación de códec pasan a las fases 3 y 4
+  (protocolo y pantallas nuevas en Tauri). El motor ya soporta H.264 y HEVC; por USB se
+  usa H.264 por hardware.
 - Modos dinámicos: 480p30, 720p30/60/120, 1080p30/60/120, sin constantes de compilación.
 - **Hecho cuando:** 1080p60 estable por USB con el receptor actual, CPU claramente menor
   que la referencia, y 1080p120 medido (aunque no llegue aún a 120).
@@ -212,6 +215,10 @@ anterior funciona, salvo las marcadas como paralelas.
 - Comprobación del driver al iniciar (instalado, versión, estado).
 - **Hecho cuando:** desenchufar el cable en plena partida no cierra el juego ni mueve
   ventanas, y al reconectar vuelve la imagen sola.
+- *Estado 2026-12-29:* implementados el tiempo de gracia (fijo en 2 min hasta la pantalla
+  de Ajustes), la reconexión automática sobre el mismo monitor, el registro de motivos en
+  `%LOCALAPPDATA%\Zenden\disconnects.log`, la comprobación del driver al abrir y los modos
+  30/60/120 Hz en `option.txt`. Falta la prueba de desenchufar en una partida.
 
 ### Fase 3 · App del teléfono en Tauri (extensión)
 - Proyecto Tauri 2 Android con plugin nativo: decodificación `MediaCodec` en modo baja

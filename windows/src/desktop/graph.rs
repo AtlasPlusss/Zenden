@@ -31,6 +31,18 @@ impl Device {
     }
 }
 
+/// Rows a USB scan must keep: Wi-Fi rows, and unplugged phones whose extension is
+/// live or waiting, so a reconnect lands on the same slot and monitor.
+fn carried_over(old: &[Device], scanned: &[Device], held: impl Fn(u32) -> bool) -> Vec<Device> {
+    old.iter()
+        .filter(|d| {
+            d.serial.starts_with("wifi:")
+                || (held(d.slot) && !scanned.iter().any(|s| s.serial == d.serial))
+        })
+        .cloned()
+        .collect()
+}
+
 fn reconcile(old: &[Device], mut incoming: Vec<Device>) -> Vec<Device> {
     // Keep a slot for each surviving serial, even when ADB changes enumeration order.
     for device in &mut incoming {
@@ -122,6 +134,25 @@ pub(super) struct Stream {
     pub height: usize,
     pub touch: super::touch::Input,
     pub last_tap: Option<Instant>,
+}
+
+/// How long a dropped extension keeps its virtual monitor while Zenden reconnects.
+// shortcut: fixed until the settings screen (phase 4) makes it configurable.
+pub(super) const GRACE: Duration = Duration::from_secs(120);
+const RETRY: Duration = Duration::from_secs(2);
+
+type Attempt = mpsc::Receiver<Result<(crate::lan::Link, android_usb::Target)>>;
+
+/// An extension whose transport dropped. It holds the virtual monitor so Windows
+/// does not remove the display, move windows or close full-screen games.
+pub(super) struct Waiting {
+    serial: String,
+    display: std::rc::Rc<Adapter>,
+    output: [u16; 32],
+    cursor: bool,
+    since: Instant,
+    attempt: Option<Attempt>,
+    next_try: Instant,
 }
 
 impl Stream {
@@ -238,6 +269,10 @@ pub(super) struct Graph {
     pub wifi_mode: bool,
     wifi: Vec<crate::lan::Pairing>,
     pub streams: std::collections::BTreeMap<u32, Stream>,
+    pub waiting: std::collections::BTreeMap<u32, Waiting>,
+    /// The startup driver check, then its problem, if any.
+    driver_check: Option<mpsc::Receiver<Result<()>>>,
+    pub driver_problem: Option<String>,
     discovery: Option<mpsc::Receiver<std::io::Result<Vec<Device>>>>,
     next_scan: Option<Instant>,
     error: Option<String>,
@@ -361,7 +396,141 @@ impl Graph {
         Ok(())
     }
 
+    /// Reconnects dropped extensions on their existing monitors and removes the
+    /// monitors whose grace period ended. Returns a status line when one changed.
+    pub fn reconnect(
+        &mut self,
+        owner: HWND,
+        rate: android_usb::VideoRate,
+    ) -> Result<Option<String>> {
+        let mut status = None;
+        let slots: Vec<u32> = self.waiting.keys().copied().collect();
+        for slot in slots {
+            if self.streams.contains_key(&slot) {
+                // The user started a new session for this device.
+                self.waiting.remove(&slot);
+                continue;
+            }
+            let Some(waiting) = self.waiting.get_mut(&slot) else {
+                continue;
+            };
+            if waiting.since.elapsed() >= GRACE {
+                log_disconnect(slot, "Se quitó la pantalla virtual al vencer la espera.");
+                self.waiting.remove(&slot);
+                status = Some("Se quitó la pantalla virtual tras esperar la reconexión.".into());
+                continue;
+            }
+            let finished = match waiting.attempt.as_ref().map(mpsc::Receiver::try_recv) {
+                None => None,
+                Some(Err(TryRecvError::Empty)) => continue,
+                Some(Err(TryRecvError::Disconnected)) => Some(Err(Error::from_hresult(E_FAIL))),
+                Some(Ok(result)) => Some(result),
+            };
+            match finished {
+                None if Instant::now() >= waiting.next_try => {
+                    let (sender, attempt) = mpsc::channel();
+                    let serial = waiting.serial.clone();
+                    let wifi = self.pairing(&serial);
+                    std::thread::Builder::new()
+                        .name("zenden-reconnect".into())
+                        .spawn(move || {
+                            let _ = sender.send(super::connect_phone(&serial, slot, wifi));
+                        })?;
+                    if let Some(waiting) = self.waiting.get_mut(&slot) {
+                        waiting.attempt = Some(attempt);
+                    }
+                }
+                None => {}
+                Some(Err(_)) => {
+                    waiting.attempt = None;
+                    waiting.next_try = Instant::now() + RETRY;
+                }
+                Some(Ok((forward, target))) => {
+                    let Some(waiting) = self.waiting.remove(&slot) else {
+                        continue;
+                    };
+                    let target = target.with_rate(rate);
+                    let started = sources::item_for(owner, &waiting.output).and_then(|item| {
+                        item.map(|item| super::start_android_stream(item, target, waiting.cursor))
+                            .transpose()
+                    });
+                    let (capture, codec) = match started {
+                        Ok(Some(started)) => started,
+                        Ok(None) => {
+                            // Windows no longer lists the monitor; nothing is left to resume.
+                            log_disconnect(slot, "La pantalla virtual desapareció.");
+                            continue;
+                        }
+                        Err(error) => {
+                            log_disconnect(slot, &error.message());
+                            let mut waiting = waiting;
+                            waiting.attempt = None;
+                            waiting.next_try = Instant::now() + RETRY;
+                            self.waiting.insert(slot, waiting);
+                            continue;
+                        }
+                    };
+                    log_disconnect(slot, "Reconectado.");
+                    self.streams.insert(
+                        slot,
+                        Stream {
+                            target,
+                            codec,
+                            capture,
+                            display: Some(waiting.display),
+                            output: Some(waiting.output),
+                            _forward: forward,
+                            cursor: waiting.cursor,
+                            sample: None,
+                            metrics: String::new(),
+                            live: false,
+                            height: target.video_settings().map_or(0, |s| s.height),
+                            touch: super::touch::Input::default(),
+                            last_tap: None,
+                        },
+                    );
+                    status = Some("Conexión recuperada.".into());
+                }
+            }
+        }
+        Ok(status)
+    }
+
+    /// Checks the virtual display driver in the background so a missing or
+    /// unexpected driver shows before the user tries to extend.
+    pub fn check_driver(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("zenden-driver-check".into())
+            .spawn(move || {
+                let _ = sender.send(crate::virtual_display::verify_driver());
+            })
+            .is_ok()
+        {
+            self.driver_check = Some(receiver);
+        }
+    }
+
+    /// Outputs owned by live and waiting extensions.
+    pub fn outputs(&self) -> Vec<[u16; 32]> {
+        self.streams
+            .values()
+            .filter_map(|s| s.output)
+            .chain(self.waiting.values().map(|w| w.output))
+            .collect()
+    }
+
+    /// The shared virtual display adapter, if any extension holds it.
+    pub fn adapter(&self) -> Option<std::rc::Rc<Adapter>> {
+        self.streams
+            .values()
+            .find_map(|s| s.display.clone())
+            .or_else(|| self.waiting.values().next().map(|w| w.display.clone()))
+    }
+
     pub fn pause_extensions(&mut self) -> Result<std::collections::VecDeque<Paused>> {
+        // Recreating the adapter needs every reference released; waiting monitors go too.
+        self.waiting.clear();
         let mut pending = Vec::new();
         for s in self.streams.values().filter(|s| s.output.is_some()) {
             s.codec.invalidate()?;
@@ -386,10 +555,8 @@ impl Graph {
     }
 
     pub fn full(&self) -> bool {
-        let mut outputs = self.streams.values().filter_map(|s| s.display.as_ref());
-        outputs
-            .next()
-            .is_some_and(|adapter| outputs.count() + 1 >= usize::from(adapter.capacity))
+        self.adapter()
+            .is_some_and(|adapter| self.outputs().len() >= usize::from(adapter.capacity))
     }
     pub fn selected_device(&self) -> Option<&Device> {
         self.devices.iter().find(|d| Some(d.slot) == self.selected)
@@ -410,6 +577,10 @@ impl Graph {
         {
             return "Ampliar recreará las pantallas y Windows puede mover las ventanas.".into();
         }
+        if let Some(waiting) = self.selected.and_then(|slot| self.waiting.get(&slot)) {
+            let left = GRACE.saturating_sub(waiting.since.elapsed()).as_secs();
+            return format!("Conexión perdida. Reconectando… La pantalla se mantiene {left} s.");
+        }
         if let Some(stream) = self.current() {
             return if !stream.live {
                 "Conectando…"
@@ -419,6 +590,9 @@ impl Graph {
                 "Transmitiendo"
             }
             .into();
+        }
+        if let Some(problem) = &self.driver_problem {
+            return format!("Pantalla virtual no disponible: {problem}");
         }
         if !self.wifi_mode
             && let Some(error) = &self.error
@@ -465,9 +639,15 @@ impl Graph {
     }
     pub fn poll(&mut self, scan: bool) -> Option<String> {
         let mut changed = false;
+        if let Some(Ok(result)) = self.driver_check.as_ref().map(mpsc::Receiver::try_recv) {
+            self.driver_check = None;
+            self.driver_problem = result.err().map(|e| e.message());
+            changed = self.driver_problem.is_some();
+        }
         let mut failure = None;
         let mut lost_pairings = Vec::new();
-        self.streams.retain(|&slot, stream| {
+        let mut ended = Vec::new();
+        for (&slot, stream) in &mut self.streams {
             let prior = (stream.live, stream.height, stream.touch.mode);
             let result = stream.poll().and_then(|active| {
                 if active {
@@ -476,25 +656,52 @@ impl Graph {
                 Ok(active)
             });
             changed |= prior != (stream.live, stream.height, stream.touch.mode);
-            if matches!(result, Ok(true)) {
-                return true;
+            if !matches!(result, Ok(true)) {
+                ended.push((slot, result.err()));
             }
-            if result
+        }
+        for (slot, error) in ended {
+            let Some(stream) = self.streams.remove(&slot) else {
+                continue;
+            };
+            changed = true;
+            if error
                 .as_ref()
-                .is_err_and(|e| e.code() == android_usb::WIFI_PAIRING_LOST)
+                .is_some_and(|e| e.code() == android_usb::WIFI_PAIRING_LOST)
             {
                 lost_pairings.push(slot);
             }
-            if self.selected == Some(slot) {
-                failure = Some(
-                    result
-                        .err()
-                        .map_or_else(|| "La transmisión terminó.".into(), |e| e.message()),
+            let reason = error.map_or_else(|| "La transmisión terminó.".into(), |e| e.message());
+            log_disconnect(slot, &reason);
+            let serial = self
+                .devices
+                .iter()
+                .find(|d| d.slot == slot)
+                .map(|d| d.serial.clone());
+            if let (Some(display), Some(output), Some(serial)) =
+                (stream.display.clone(), stream.output, serial)
+            {
+                self.waiting.insert(
+                    slot,
+                    Waiting {
+                        serial,
+                        display,
+                        output,
+                        cursor: stream.cursor,
+                        since: Instant::now(),
+                        attempt: None,
+                        next_try: Instant::now() + RETRY,
+                    },
                 );
             }
-            changed = true;
-            false
-        });
+            if self.selected == Some(slot) {
+                failure = Some(if self.waiting.contains_key(&slot) {
+                    format!("Conexión perdida: {reason} Reconectando…")
+                } else {
+                    reason
+                });
+            }
+        }
         for slot in lost_pairings {
             self.forget_wifi(slot);
         }
@@ -516,12 +723,11 @@ impl Graph {
                     };
                     match result {
                         Ok(mut rows) => {
-                            rows.extend(
-                                self.devices
-                                    .iter()
-                                    .filter(|d| d.serial.starts_with("wifi:"))
-                                    .cloned(),
-                            );
+                            let held = |slot: u32| {
+                                self.streams.contains_key(&slot) || self.waiting.contains_key(&slot)
+                            };
+                            let missing = carried_over(&self.devices, &rows, held);
+                            rows.extend(missing);
                             let updated = reconcile(&self.devices, rows);
                             changed |= self.error.take().is_some() || updated != self.devices;
                             self.devices = updated;
@@ -556,6 +762,39 @@ impl Graph {
         }
         failure.or_else(|| changed.then(|| self.status()))
     }
+}
+
+/// Appends why an extension ended or recovered to `%LOCALAPPDATA%\Zenden\disconnects.log`.
+/// Logging is best effort and never interrupts the session.
+fn log_disconnect(slot: u32, reason: &str) {
+    use std::io::Write;
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let directory = std::path::Path::new(&base).join("Zenden");
+    let path = directory.join("disconnects.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&path, directory.join("disconnects.old.log"));
+    }
+    // The system writes the current local time into an owned struct.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let line = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} pantalla {slot}: {}\n",
+        t.wYear,
+        t.wMonth,
+        t.wDay,
+        t.wHour,
+        t.wMinute,
+        t.wSecond,
+        reason.replace(['\r', '\n'], " "),
+    );
+    let _ = std::fs::create_dir_all(&directory).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?
+            .write_all(line.as_bytes())
+    });
 }
 
 #[cfg(test)]
@@ -648,6 +887,18 @@ mod tests {
         unsafe { DestroyWindow(window.hwnd)? };
         Ok(())
     }
+    #[test]
+    fn unplugged_phone_with_a_waiting_extension_keeps_its_slot() {
+        let old = reconcile(&[], vec![device(1), device(2)]);
+        let held = old[1].slot;
+        // Only phone 1 is still plugged in; phone 2 waits for a reconnect.
+        let scanned = vec![old[0].clone()];
+        let kept = carried_over(&old, &scanned, |slot| slot == held);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].serial.as_str(), kept[0].slot), ("2", held));
+        assert!(carried_over(&old, &scanned, |_| false).is_empty());
+    }
+
     #[test]
     fn transport_filters_nodes_and_preserves_wifi_selection_on_refresh() {
         let mut graph = Graph {

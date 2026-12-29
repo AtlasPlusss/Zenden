@@ -327,7 +327,16 @@ struct MonitorOptions(String);
 impl MonitorOptions {
     const DIR: &'static str = r"C:\VirtualDisplayDriver";
     const FILE: &'static str = r"C:\VirtualDisplayDriver\option.txt";
+    /// Modes the redesign streams: 480p30, 720p and 1080p at 30, 60 and 120 Hz.
+    /// The first line after the count stays 720p60, the mode Zenden selects.
+    const MODES: &'static str = "1280,720,60\n1920,1080,60\n1280,720,30\n1920,1080,30\n\
+        1280,720,120\n1920,1080,120\n854,480,30\n";
     fn contents(count: u8) -> String {
+        format!("{count}\n{}", Self::MODES)
+    }
+
+    /// The 60 Hz-only file earlier Zenden builds wrote; refresh upgrades it.
+    fn legacy(count: u8) -> String {
         format!("{count}\n1280,720,60\n1920,1080,60\n")
     }
 
@@ -340,17 +349,21 @@ impl MonitorOptions {
             if !dir.is_dir()
                 || !metadata.is_file()
                 || (dir.file_attributes() | metadata.file_attributes()) & REPARSE_POINT != 0
-                || metadata.len() > 64
+                || metadata.len() > 256
             {
                 return Ok(None);
             }
             let mut bytes = Vec::new();
-            fs::File::open(file)?.take(64).read_to_end(&mut bytes)?;
+            fs::File::open(file)?.take(256).read_to_end(&mut bytes)?;
             Ok(std::str::from_utf8(&bytes)
                 .ok()
                 .and_then(|text| text.lines().next())
                 .and_then(|line| line.parse::<u8>().ok())
-                .filter(|&count| count > 0 && Self::contents(count).as_bytes() == bytes))
+                .filter(|&count| {
+                    count > 0
+                        && (Self::contents(count).as_bytes() == bytes
+                            || Self::legacy(count).as_bytes() == bytes)
+                }))
         };
         match read_count() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -359,7 +372,9 @@ impl MonitorOptions {
     }
 
     fn refresh(directory: &Path, count: u8) -> Result<()> {
-        if !Self::existing_count(directory)?.is_some_and(|old| old != count) {
+        let current = fs::read(directory.join("option.txt"))
+            .is_ok_and(|bytes| bytes == Self::contents(count).as_bytes());
+        if current || Self::existing_count(directory)?.is_none() {
             return Ok(());
         }
         let mut nonce = [0_u8; 16];
@@ -566,6 +581,9 @@ mod tests {
             std::env::temp_dir().join(format!("zenden-monitor-options-{}", std::process::id()));
         fs::create_dir(&directory)?;
         let path = directory.join("option.txt");
+        fs::write(&path, MonitorOptions::legacy(1))?;
+        MonitorOptions::refresh(&directory, 1)?;
+        assert_eq!(fs::read_to_string(&path)?, MonitorOptions::contents(1));
         fs::write(&path, MonitorOptions::contents(2))?;
         MonitorOptions::refresh(&directory, 1)?;
         assert_eq!(MonitorOptions::existing_count(&directory)?, Some(1));

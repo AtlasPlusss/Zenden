@@ -17,6 +17,7 @@
 | --- | --- | --- |
 | TASK-037 · Phase 0: plan, scope docs and baseline | COMPLETED | Plan, scope and ADR-002 in develop. Codec and end-to-end USB baselines recorded in TESTING.md. Latency is NOT_EXECUTED: no instrument in the current build; phase 1 adds one. |
 | TASK-038 · Phase 1: hardware video engine | IN_PROGRESS | GPU conversion and hardware encoding run in USB extension sessions; 720p60 PASSED on the A36. Pending: 1080p60 on the phone, codec/encoder choice and negotiation, 120 Hz (needs phase 2). See [ADR-002](decisions/ADR-002-hardware-video-engine.md). |
+| TASK-039 · Phase 2: resilient virtual display | IN_PROGRESS | A dropped USB/Wi-Fi extension keeps its monitor for a grace period and reconnects on it; disconnect log, startup driver check, 30/60/120 Hz driver modes. Pending: unplug test during a full-screen game. See [REDESIGN.md](REDESIGN.md). |
 
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
 toolchain assessment, reuse decisions and acceptance checks. The approved Android

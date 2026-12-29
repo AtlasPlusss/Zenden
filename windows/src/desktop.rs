@@ -420,7 +420,8 @@ impl Window {
         if command == STOP {
             if let Some(setup) = self.usb_setup.as_mut()
                 && let Some(slot) = setup.graph.selected
-                && setup.graph.streams.remove(&slot).is_some()
+                && (setup.graph.streams.remove(&slot).is_some()
+                    || setup.graph.waiting.remove(&slot).is_some())
             {
                 self.controls("Sesión detenida.");
                 return Ok(());
@@ -649,16 +650,7 @@ impl Window {
                         if extend {
                             verify_driver()?;
                         }
-                        let forward = if wifi.is_some() {
-                            crate::lan::Link::Wifi
-                        } else {
-                            let phone = android_adb::Phone::find(serial.trim())?;
-                            if !phone.receiver_ready() {
-                                return Err(Error::new(E_FAIL, "Abre Zenden en Android."));
-                            }
-                            crate::lan::Link::Usb(android_adb::Forward::open(phone)?)
-                        };
-                        let target = forward.target(slot, wifi)?;
+                        let (forward, target) = connect_phone(&serial, slot, wifi)?;
                         let target = if viewing_phone {
                             target.phone()?
                         } else {
@@ -743,30 +735,20 @@ impl Window {
             .usb_setup
             .as_ref()
             .is_none_or(|setup| setup.show_cursor);
-        // Interactive phone sessions encode on the GPU when it has a hardware encoder.
-        let device = self
-            .android
-            .as_ref()
-            .filter(|android| {
-                let target = android.target;
-                !target.is_wifi() && target.interactive() && target.video_settings().is_some()
-            })
-            .and_then(|_| encoder_adapter())
-            .and_then(|adapter| crate::capture::gpu_device(&adapter).ok());
-        let capture = Capture::start_with_profile(item, profile, cursor, device.clone())?;
-        let codec = if let Some(android) = self.android.as_ref() {
-            Worker::start_android(android.target, device.clone())?
-        } else if send {
-            Worker::start_child()?
+        let (capture, codec) = if let Some(android) = self.android.as_ref() {
+            start_android_stream(item, android.target, cursor)?
         } else {
-            Worker::start()?
+            let capture = Capture::start_with_profile(item, profile, cursor, None)?;
+            let codec = if send {
+                Worker::start_child()?
+            } else {
+                Worker::start()?
+            };
+            if profile.interval < Duration::from_millis(20) {
+                capture.set_frame_sink(codec.frame_sink())?;
+            }
+            (capture, codec)
         };
-        if profile.interval < Duration::from_millis(20) {
-            capture.set_frame_sink(codec.frame_sink())?;
-        }
-        if device.is_some() {
-            capture.set_texture_sink(codec.texture_sink())?;
-        }
         if let Some(setup) = self.usb_setup.as_mut()
             && let Some(android) = self.android.take()
         {
@@ -951,16 +933,10 @@ impl Window {
                         extended: false,
                     });
                     if setup.baseline.is_some() {
-                        if let Some(adapter) =
-                            setup.graph.streams.values().find_map(|s| s.display.clone())
-                        {
+                        if let Some(adapter) = setup.graph.adapter() {
                             let mut excluded = adapter.baseline.clone();
-                            let outputs = setup
-                                .graph
-                                .streams
-                                .values()
-                                .filter_map(|s| s.output)
-                                .collect::<Vec<_>>();
+                            // Waiting monitors stay reserved for their own phones.
+                            let outputs = setup.graph.outputs();
                             if outputs.len() < usize::from(adapter.capacity) {
                                 excluded.extend(outputs);
                                 setup.baseline = Some(excluded);
@@ -1023,6 +999,10 @@ impl Window {
             let scan = setup.forward.is_none() && setup.pending.is_none();
             let selected = setup.graph.selected;
             let status = setup.graph.poll(scan);
+            let status = match setup.graph.reconnect(self.hwnd, setup.video_rate)? {
+                Some(recovered) => Some(recovered),
+                None => status,
+            };
             if selected != setup.graph.selected {
                 setup.share_menu = false;
             }
@@ -1839,6 +1819,7 @@ pub(crate) fn run(mode: Mode) -> Result<()> {
             window.phone_menu,
         );
         usb_theme::style_caption(window.hwnd);
+        setup.graph.check_driver();
         window.usb_setup = Some(setup);
         unsafe {
             let _ = ShowWindow(window.preview, SW_HIDE);
@@ -2495,4 +2476,46 @@ fn encoder_adapter() -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1> {
     .join()
     .ok()
     .flatten()
+}
+
+/// Opens the transport to a phone and authenticates its pairing. Blocks; run off the UI thread.
+fn connect_phone(
+    serial: &str,
+    slot: u32,
+    wifi: Option<crate::lan::Pairing>,
+) -> Result<(crate::lan::Link, android_usb::Target)> {
+    let forward = if wifi.is_some() {
+        crate::lan::Link::Wifi
+    } else {
+        let phone = android_adb::Phone::find(serial.trim())?;
+        if !phone.receiver_ready() {
+            return Err(Error::new(E_FAIL, "Abre Zenden en Android."));
+        }
+        crate::lan::Link::Usb(android_adb::Forward::open(phone)?)
+    };
+    let target = forward.target(slot, wifi)?;
+    Ok((forward, target))
+}
+
+/// Starts capture of `item` and the worker that streams it to `target`.
+/// Interactive USB sessions encode on the GPU when it has a hardware encoder.
+fn start_android_stream(
+    item: GraphicsCaptureItem,
+    target: android_usb::Target,
+    cursor: bool,
+) -> Result<(Capture, Worker)> {
+    let profile = target.capture_profile();
+    let device = (!target.is_wifi() && target.interactive() && target.video_settings().is_some())
+        .then(encoder_adapter)
+        .flatten()
+        .and_then(|adapter| crate::capture::gpu_device(&adapter).ok());
+    let capture = Capture::start_with_profile(item, profile, cursor, device.clone())?;
+    let codec = Worker::start_android(target, device.clone())?;
+    if profile.interval < Duration::from_millis(20) {
+        capture.set_frame_sink(codec.frame_sink())?;
+    }
+    if device.is_some() {
+        capture.set_texture_sink(codec.texture_sink())?;
+    }
+    Ok((capture, codec))
 }

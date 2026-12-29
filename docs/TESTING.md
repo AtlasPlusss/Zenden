@@ -152,6 +152,22 @@ B-frame count property and keeps its low-latency default. No AV1 encoder is pres
 4. In the phone menu choose **Cambiar a 1080p** (shown only when the phone decodes
    1080p60). The phone must report `Vídeo · 1920 × 1080`. **NOT_EXECUTED** so far.
 
+### Resilient virtual display (phase 2)
+
+1. Extend to the phone over USB and open a full-screen game or video on the main
+   display.
+2. Unplug the cable. The game must keep running and no window may move; Zenden shows
+   `Conexión perdida. Reconectando…` with the seconds left.
+3. Plug the cable back with Zenden open on the phone. The image must return on the
+   same virtual monitor within a few seconds.
+4. Unplug again and wait for the grace period (2 min). Zenden then removes the
+   monitor and says so. **Stop** during the wait removes it at once.
+5. `%LOCALAPPDATA%\Zenden\disconnects.log` lists each drop, reconnect and removal.
+6. With a new or upgraded `C:\VirtualDisplayDriver\option.txt`, the Zenden monitor
+   must offer 30, 60 and 120 Hz in Windows display settings.
+
+**NOT_EXECUTED** so far.
+
 ## Independent synthetic receiver
 
 1. Run `cargo run --locked -- --receive-synthetic 7800`. Use port `0` instead to
