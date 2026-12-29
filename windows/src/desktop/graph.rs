@@ -83,9 +83,12 @@ impl Paused {
             profile.height = self.height;
             profile.width = self.height * 16 / 9;
         }
-        let capture = Capture::start_with_profile(item, profile, self.cursor)?;
+        let capture = Capture::start_with_profile(item, profile, self.cursor, self.codec.device())?;
         if profile.interval < Duration::from_millis(20) {
             capture.set_frame_sink(self.codec.frame_sink())?;
+        }
+        if self.codec.device().is_some() {
+            capture.set_texture_sink(self.codec.texture_sink())?;
         }
         let _ = self.codec.control();
         Ok(Stream {
@@ -211,6 +214,13 @@ impl Stream {
                 "{:.0} FPS · {replaced} descartados",
                 (total - previous) as f64 / elapsed
             );
+            if let Some(latency) = self.codec.latency() {
+                self.metrics += &format!(" · {} ms", latency.as_millis());
+            }
+            self.metrics += match self.codec.encoder() {
+                Some(_) => " · GPU",
+                None => " · CPU",
+            };
         }
         Ok(true)
     }

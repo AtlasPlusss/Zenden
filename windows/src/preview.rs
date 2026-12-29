@@ -57,6 +57,10 @@ impl Readback {
         })
     }
 
+    pub(crate) fn interval(&self) -> Duration {
+        self.profile.interval
+    }
+
     pub(crate) fn set_bounds(&mut self, width: usize, height: usize) {
         self.profile.width = width;
         self.profile.height = height;
@@ -185,7 +189,7 @@ impl Readback {
     }
 }
 
-fn advance_copy(
+pub(crate) fn advance_copy(
     next: Option<Duration>,
     presented: Duration,
     interval: Duration,

@@ -743,9 +743,19 @@ impl Window {
             .usb_setup
             .as_ref()
             .is_none_or(|setup| setup.show_cursor);
-        let capture = Capture::start_with_profile(item, profile, cursor)?;
+        // Interactive phone sessions encode on the GPU when it has a hardware encoder.
+        let device = self
+            .android
+            .as_ref()
+            .filter(|android| {
+                let target = android.target;
+                !target.is_wifi() && target.interactive() && target.video_settings().is_some()
+            })
+            .and_then(|_| encoder_adapter())
+            .and_then(|adapter| crate::capture::gpu_device(&adapter).ok());
+        let capture = Capture::start_with_profile(item, profile, cursor, device.clone())?;
         let codec = if let Some(android) = self.android.as_ref() {
-            Worker::start_android(android.target)?
+            Worker::start_android(android.target, device.clone())?
         } else if send {
             Worker::start_child()?
         } else {
@@ -753,6 +763,9 @@ impl Window {
         };
         if profile.interval < Duration::from_millis(20) {
             capture.set_frame_sink(codec.frame_sink())?;
+        }
+        if device.is_some() {
+            capture.set_texture_sink(codec.texture_sink())?;
         }
         if let Some(setup) = self.usb_setup.as_mut()
             && let Some(android) = self.android.take()
@@ -2468,4 +2481,18 @@ pub(crate) fn show_startup_error(code: HRESULT) {
     unsafe {
         MessageBoxW(None, &message, w!("Zenden"), MB_OK | MB_ICONERROR);
     }
+}
+
+/// The GPU whose H.264 hardware encoder should receive captured textures.
+/// Media Foundation needs a multithreaded apartment, so the lookup runs on its own thread.
+fn encoder_adapter() -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter1> {
+    std::thread::spawn(|| {
+        let _runtime = crate::codec::Runtime::start().ok()?;
+        crate::gpu_video::preferred_adapter(crate::gpu_video::VideoCodec::H264)
+            .ok()
+            .flatten()
+    })
+    .join()
+    .ok()
+    .flatten()
 }

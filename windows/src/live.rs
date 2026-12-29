@@ -2,6 +2,7 @@ use crate::android_usb::{
     self, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, LIGHT_HEIGHT, LIGHT_WIDTH, SMOOTH_SETTINGS,
 };
 use crate::codec::{Codec, Settings, StreamEncoder, convert_bgra, failure};
+use crate::gpu_video::{Pipeline, VideoCodec};
 use crate::preview::{HEIGHT, Image, WIDTH};
 use crate::private_pipe::{self, MAX_FRAME, SETTINGS};
 use std::collections::VecDeque;
@@ -11,6 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::core::{Error, Result};
 
 const MAX_TIMESTAMPS: usize = 16;
@@ -26,6 +28,13 @@ struct Queue {
     phone_controls: bool,
     gesture_actions: bool,
     input: Option<Frame>,
+    texture: Option<(ID3D11Texture2D, Instant)>,
+    /// The GPU encoder failed; capture must fall back to CPU frames.
+    gpu_refused: bool,
+    /// Capture-to-send time of frames sent since the last metrics read.
+    latency: (Duration, u32),
+    /// The hardware encoder in use, when frames are encoded on the GPU.
+    encoder: Option<String>,
     output: Option<Frame>,
     replaced: u64,
     sent: u64,
@@ -76,6 +85,7 @@ pub(crate) enum Phase {
 }
 enum Input {
     Frame(Frame, u64),
+    Texture(ID3D11Texture2D, Instant, u64),
     Idle,
     Stopped,
 }
@@ -84,6 +94,8 @@ pub(crate) struct Worker {
     mailbox: Arc<Mailbox>,
     thread: Option<JoinHandle<()>>,
     child: Option<Mutex<Child>>,
+    /// The capture device whose textures this worker encodes, if any.
+    device: Option<ID3D11Device>,
 }
 
 impl Worker {
@@ -91,8 +103,13 @@ impl Worker {
         Self::spawn(encode_loop, None)
     }
 
-    pub(crate) fn start_android(target: android_usb::Target) -> Result<Self> {
-        Self::spawn(
+    /// `device` is the capture device when the capture sends GPU textures.
+    pub(crate) fn start_android(
+        target: android_usb::Target,
+        device: Option<ID3D11Device>,
+    ) -> Result<Self> {
+        let shared = device.clone();
+        let mut worker = Self::spawn(
             move |mailbox| {
                 if target.is_wifi() {
                     let settings = target
@@ -120,7 +137,13 @@ impl Worker {
                 if target.interactive()
                     && let Some(settings) = target.video_settings()
                 {
-                    return interactive_session(mailbox, stream, settings, target.gestures());
+                    return interactive_session(
+                        mailbox,
+                        stream,
+                        settings,
+                        target.gestures(),
+                        device,
+                    );
                 }
                 let stream = BufWriter::with_capacity(128 * 1024, stream);
                 let heartbeat = Some(Duration::from_millis(750));
@@ -147,7 +170,9 @@ impl Worker {
                 }
             },
             None,
-        )
+        )?;
+        worker.device = shared;
+        Ok(worker)
     }
 
     pub(crate) fn control(&self) -> Option<Control> {
@@ -302,11 +327,47 @@ impl Worker {
             mailbox,
             thread: Some(thread),
             child: child.map(Mutex::new),
+            device: None,
         })
     }
 
     pub(crate) fn offer(&self, frame: Frame) -> Result<()> {
         offer_frame(&self.mailbox, frame)
+    }
+
+    pub(crate) fn device(&self) -> Option<ID3D11Device> {
+        self.device.clone()
+    }
+
+    /// Accepts GPU textures until the hardware encoder fails.
+    pub(crate) fn texture_sink(&self) -> crate::capture::TextureSink {
+        let mailbox = Arc::clone(&self.mailbox);
+        Box::new(move |texture, at| {
+            let mut queue = mailbox
+                .0
+                .lock()
+                .map_err(|_| failure("Codec queue failed"))?;
+            if queue.gpu_refused {
+                return Ok(false);
+            }
+            if !queue.stopped && queue.texture.replace((texture, at)).is_some() {
+                queue.replaced += 1;
+            }
+            mailbox.1.notify_one();
+            Ok(true)
+        })
+    }
+
+    /// The hardware encoder in use, if the stream is encoded on the GPU.
+    pub(crate) fn encoder(&self) -> Option<String> {
+        self.mailbox.0.lock().ok()?.encoder.clone()
+    }
+
+    /// Mean capture-to-send time since the previous call.
+    pub(crate) fn latency(&self) -> Option<Duration> {
+        let mut queue = self.mailbox.0.lock().ok()?;
+        let (total, count) = std::mem::take(&mut queue.latency);
+        (count > 0).then(|| total / count)
     }
 
     pub(crate) fn frame_sink(&self) -> crate::capture::FrameSink {
@@ -354,6 +415,7 @@ impl Worker {
             .map_err(|_| failure("Codec queue failed"))?;
         queue.generation = queue.generation.wrapping_add(1);
         queue.input = None;
+        queue.texture = None;
         queue.output = None;
         Ok(())
     }
@@ -489,6 +551,7 @@ fn interactive_session(
     stream: std::net::TcpStream,
     settings: Settings,
     gestures: bool,
+    device: Option<ID3D11Device>,
 ) -> Result<()> {
     let mut incoming = stream.try_clone()?;
     incoming.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -546,7 +609,7 @@ fn interactive_session(
                     }
                 }
             })?;
-        let result = encode_live(mailbox, &stream, settings, gestures);
+        let result = encode_live(mailbox, &stream, settings, gestures, device);
         finished.store(true, Ordering::Release);
         let _ = stream.shutdown(std::net::Shutdown::Both);
         reader
@@ -580,13 +643,16 @@ fn encode_live(
     stream: impl Write,
     mut settings: Settings,
     gestures: bool,
+    device: Option<ID3D11Device>,
 ) -> Result<()> {
     let mut writer = BufWriter::with_capacity(128 * 1024, stream);
     let mut encoder = StreamEncoder::new(settings)?;
+    let mut pipeline: Option<Pipeline> = None;
     let mut canvas = vec![0; HD_WIDTH * HD_HEIGHT * 4];
     let mut nv12 = vec![0; HD_WIDTH * HD_HEIGHT * 3 / 2];
     let mut sequence = 0;
-    let mut previous = None;
+    let mut frames = 0;
+    let mut previous: Option<(Source, Instant, u64)> = None;
     let mut announce = true;
     let mut last_change = None;
     let mut actions_accepted = false;
@@ -622,34 +688,83 @@ fn encode_live(
                 6_000_000
             };
             encoder = StreamEncoder::new(settings)?;
+            pipeline = None;
             last_change = Some(Instant::now());
             announce = true;
         }
         match input {
-            Input::Frame((image, _), g) if g == generation => previous = Some((image, g)),
-            _ if !announce || !matches!(&previous,Some((_,g)) if *g==generation) => {
+            Input::Frame((image, at), g) if g == generation => {
+                previous = Some((Source::Image(image), at, g));
+            }
+            Input::Texture(texture, at, g) if g == generation => {
+                previous = Some((Source::Texture(texture), at, g));
+            }
+            _ if !announce || !matches!(&previous, Some((_, _, g)) if *g == generation) => {
                 private_pipe::write_heartbeat(&mut writer, sequence)?;
                 writer.flush()?;
                 continue;
             }
             _ => {}
         }
-        let Some((image, _)) = &previous else {
+        let Some((source, captured, _)) = &previous else {
             continue;
         };
-        let len = settings.width * settings.height;
-        let pixels = &mut canvas[..len * 4];
-        let bytes = &mut nv12[..len * 3 / 2];
-        if settings.height == HD_HEIGHT {
-            convert_live_frame::<HD_WIDTH, HD_HEIGHT>(image, pixels, bytes);
-        } else {
-            convert_live_frame::<LIGHT_WIDTH, LIGHT_HEIGHT>(image, pixels, bytes);
+        let timestamp = private_pipe::timestamp(frames, settings)?;
+        frames += 1;
+        let units = match source {
+            Source::Image(image) => {
+                let len = settings.width * settings.height;
+                let pixels = &mut canvas[..len * 4];
+                let bytes = &mut nv12[..len * 3 / 2];
+                if settings.height == HD_HEIGHT {
+                    convert_live_frame::<HD_WIDTH, HD_HEIGHT>(image, pixels, bytes);
+                } else {
+                    convert_live_frame::<LIGHT_WIDTH, LIGHT_HEIGHT>(image, pixels, bytes);
+                }
+                vec![encoder.push(bytes, timestamp, HD_MAX_FRAME)?]
+            }
+            Source::Texture(texture) => {
+                let Some(device) = device.as_ref() else {
+                    return Err(failure("GPU frames without a capture device"));
+                };
+                let mut desc = Default::default();
+                // The capture device writes the descriptor of its own texture.
+                unsafe { texture.GetDesc(&mut desc) };
+                let input = (desc.Width, desc.Height);
+                if pipeline.as_ref().is_none_or(|p| p.input_size() != input) {
+                    pipeline = None;
+                    match Pipeline::new(device, VideoCodec::H264, input, settings) {
+                        Ok(created) => {
+                            mailbox
+                                .0
+                                .lock()
+                                .map_err(|_| failure("USB queue failed"))?
+                                .encoder = Some(created.encoder_name().to_owned());
+                            pipeline = Some(created);
+                            // A new encoder starts with new parameter sets.
+                            announce = true;
+                        }
+                        Err(_) => {
+                            // Hand capture back to CPU frames; the next one arrives shortly.
+                            let mut q =
+                                mailbox.0.lock().map_err(|_| failure("USB queue failed"))?;
+                            q.gpu_refused = true;
+                            q.texture = None;
+                            previous = None;
+                            continue;
+                        }
+                    }
+                }
+                let Some(pipeline) = pipeline.as_mut() else {
+                    continue;
+                };
+                let wait = Duration::from_nanos(1_000_000_000 / u64::from(settings.fps.max(1)));
+                pipeline.encode(texture, timestamp, wait)?
+            }
+        };
+        if units.is_empty() {
+            continue;
         }
-        let unit = encoder.push(
-            bytes,
-            private_pipe::timestamp(sequence, settings)?,
-            HD_MAX_FRAME,
-        )?;
         if announce {
             let mut header = format_header(sequence, settings);
             if gestures {
@@ -658,15 +773,22 @@ fn encode_live(
             writer.write_all(&header)?;
             announce = false;
         }
-        private_pipe::write_frame(&mut writer, sequence, &unit, HD_MAX_FRAME)?;
+        for unit in &units {
+            private_pipe::write_frame(&mut writer, sequence, unit, HD_MAX_FRAME)?;
+            sequence += 1;
+        }
         writer.flush()?;
-        sequence += 1;
-        mailbox
-            .0
-            .lock()
-            .map_err(|_| failure("USB queue failed"))?
-            .sent = sequence;
+        let mut q = mailbox.0.lock().map_err(|_| failure("USB queue failed"))?;
+        q.sent = sequence;
+        q.latency.0 += captured.elapsed();
+        q.latency.1 += 1;
     }
+}
+
+/// A captured frame in the form capture delivered it.
+enum Source {
+    Image(Image),
+    Texture(ID3D11Texture2D),
 }
 
 fn convert_live_frame<const W: usize, const H: usize>(
@@ -715,6 +837,8 @@ fn encode_pipe<const W: usize, const H: usize>(
     loop {
         let image = match next_input(mailbox, heartbeat)? {
             Input::Frame((image, _), _) => image,
+            // Only interactive sessions register a texture sink.
+            Input::Texture(..) => continue,
             Input::Idle => {
                 private_pipe::write_heartbeat(&mut writer, sequence)?;
                 writer.flush()?;
@@ -840,7 +964,8 @@ fn next_input(mailbox: &Mailbox, timeout: Option<Duration>) -> Result<Input> {
         .0
         .lock()
         .map_err(|_| failure("Codec queue failed"))?;
-    let waiting = |queue: &mut Queue| !queue.stopped && queue.input.is_none();
+    let waiting =
+        |queue: &mut Queue| !queue.stopped && queue.input.is_none() && queue.texture.is_none();
     let mut queue = if let Some(timeout) = timeout {
         mailbox
             .1
@@ -857,6 +982,9 @@ fn next_input(mailbox: &Mailbox, timeout: Option<Duration>) -> Result<Input> {
         return Ok(Input::Stopped);
     }
     let generation = queue.generation;
+    if let Some((texture, at)) = queue.texture.take() {
+        return Ok(Input::Texture(texture, at, generation));
+    }
     Ok(queue
         .input
         .take()
@@ -971,7 +1099,7 @@ mod tests {
         client.set_read_timeout(Some(Duration::from_secs(6)))?;
         let (server, _) = listener.accept()?;
         let worker = Worker::spawn(
-            move |m| interactive_session(m, server, SMOOTH_SETTINGS, true),
+            move |m| interactive_session(m, server, SMOOTH_SETTINGS, true, None),
             None,
         )?;
         worker.offer((
@@ -1166,7 +1294,7 @@ mod tests {
         client.set_read_timeout(Some(Duration::from_secs(6)))?;
         let (server, _) = listener.accept()?;
         let worker = Worker::spawn(
-            move |m| interactive_session(m, server, SMOOTH_SETTINGS, false),
+            move |m| interactive_session(m, server, SMOOTH_SETTINGS, false, None),
             None,
         )?;
         worker.offer((

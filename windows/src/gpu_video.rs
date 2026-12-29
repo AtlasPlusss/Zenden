@@ -4,13 +4,15 @@
 use crate::codec::{Settings, failure, media_type};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{LUID, RECT};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
     DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{
@@ -19,6 +21,8 @@ use windows::Win32::System::Variant::{
 use windows::core::{GUID, Interface, PWSTR, Result};
 
 /// Video formats Zenden can negotiate with the phone.
+// The live stream uses H.264 until codec negotiation; zenden-hwcodec measures all.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VideoCodec {
     H264,
@@ -26,6 +30,7 @@ pub(crate) enum VideoCodec {
     Av1,
 }
 
+#[allow(dead_code)]
 impl VideoCodec {
     pub(crate) const ALL: [Self; 3] = [Self::H264, Self::Hevc, Self::Av1];
 
@@ -53,6 +58,32 @@ pub(crate) struct EncoderInfo {
     activate: IMFActivate,
 }
 
+/// The GPU with a hardware encoder for `codec`, preferring a discrete GPU:
+/// Intel encoders measured 25–33 ms per frame against 3–6 ms on NVENC.
+/// The caller holds the Media Foundation runtime.
+pub(crate) fn preferred_adapter(codec: VideoCodec) -> Result<Option<IDXGIAdapter1>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    let mut best: Option<(IDXGIAdapter1, bool)> = None;
+    let mut index = 0;
+    // Enumeration returns owned adapters until it runs out.
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(index) } {
+        index += 1;
+        let desc = unsafe { adapter.GetDesc1()? };
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+            || encoders(codec, desc.AdapterLuid, desc.VendorId)?.is_empty()
+        {
+            continue;
+        }
+        let discrete = desc.VendorId != INTEL;
+        if best.as_ref().is_none_or(|(_, known)| discrete && !known) {
+            best = Some((adapter, discrete));
+        }
+    }
+    Ok(best.map(|(adapter, _)| adapter))
+}
+
+const INTEL: u32 = 0x8086;
+
 /// Lists hardware encoders on `device`'s GPU that accept NV12 and produce
 /// `codec`. The caller holds the Media Foundation runtime.
 pub(crate) fn hardware_encoders(
@@ -62,10 +93,13 @@ pub(crate) fn hardware_encoders(
     let dxgi = device.cast::<IDXGIDevice>()?;
     // The adapter and its descriptor are owned values.
     let desc = unsafe { dxgi.GetAdapter()?.GetDesc()? };
-    let luid =
-        ((desc.AdapterLuid.HighPart as u32 as u64) << 32) | u64::from(desc.AdapterLuid.LowPart);
+    encoders(codec, desc.AdapterLuid, desc.VendorId)
+}
+
+fn encoders(codec: VideoCodec, adapter: LUID, vendor: u32) -> Result<Vec<EncoderInfo>> {
+    let luid = ((adapter.HighPart as u32 as u64) << 32) | u64::from(adapter.LowPart);
     // Not every driver honours the LUID filter, so the vendor is checked as well.
-    let vendor = format!("VEN_{:04X}", desc.VendorId);
+    let vendor = format!("VEN_{vendor:04X}");
     let mut filter = None;
     // The output slot is writable; the store holds only the adapter filter.
     unsafe {
@@ -336,6 +370,55 @@ fn fit(input: (u32, u32), output: (u32, u32)) -> RECT {
     }
 }
 
+/// Converts and encodes captured BGRA textures for one stream configuration.
+/// It must stay on the thread that created it.
+pub(crate) struct Pipeline {
+    converter: Converter,
+    encoder: HardwareEncoder,
+}
+
+impl Pipeline {
+    /// Uses the first `codec` hardware encoder on `device`'s GPU.
+    pub(crate) fn new(
+        device: &ID3D11Device,
+        codec: VideoCodec,
+        input: (u32, u32),
+        settings: Settings,
+    ) -> Result<Self> {
+        let info = hardware_encoders(codec, device)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| failure("No hardware encoder on the capture GPU"))?;
+        let output = (settings.width as u32, settings.height as u32);
+        Ok(Self {
+            converter: Converter::new(device, input, output)?,
+            encoder: HardwareEncoder::new(&info, device, settings)?,
+        })
+    }
+
+    pub(crate) fn input_size(&self) -> (u32, u32) {
+        self.converter.input_size()
+    }
+
+    pub(crate) fn encoder_name(&self) -> &str {
+        &self.encoder.name
+    }
+
+    /// Encodes one frame and waits up to `wait` for its unit. Units the encoder
+    /// delays beyond that arrive with a later frame, in order.
+    pub(crate) fn encode(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        timestamp: i64,
+        wait: Duration,
+    ) -> Result<Vec<Vec<u8>>> {
+        let nv12 = self.converter.convert(texture)?;
+        let mut units = self.encoder.push(&nv12, timestamp)?;
+        units.extend(self.encoder.wait_output(Instant::now() + wait)?);
+        Ok(units.into_iter().map(|(_, unit)| unit).collect())
+    }
+}
+
 /// An asynchronous Media Foundation hardware encoder fed with NV12 textures.
 /// It must stay on the thread that created it.
 pub(crate) struct HardwareEncoder {
@@ -346,6 +429,7 @@ pub(crate) struct HardwareEncoder {
     settings: Settings,
     pub(crate) name: String,
     /// Encoder properties the driver refused; it keeps its defaults for them.
+    #[allow(dead_code)] // Reported by zenden-hwcodec.
     pub(crate) rejected: Vec<&'static str>,
     /// Input requests received and not yet answered.
     credit: u32,
@@ -471,13 +555,6 @@ impl HardwareEncoder {
             credit: 0,
             outstanding: 0,
         })
-    }
-
-    /// Requests an IDR picture for the next submitted frame.
-    pub(crate) fn force_keyframe(&self) -> Result<()> {
-        let api = self.transform.cast::<ICodecAPI>()?;
-        // The variant is a scalar that outlives the synchronous call.
-        unsafe { api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &number(1)) }
     }
 
     /// Submits one NV12 frame without waiting for its unit. Returns the units,
@@ -662,5 +739,71 @@ mod tests {
             (same.left, same.top, same.right, same.bottom),
             (0, 0, 1920, 1080)
         );
+    }
+
+    /// Runs on machines with a hardware H.264 encoder and passes trivially elsewhere.
+    #[test]
+    fn pipeline_encodes_a_capture_texture_with_parameter_sets() -> Result<()> {
+        let _runtime = crate::codec::Runtime::start()?;
+        let Some(adapter) = preferred_adapter(VideoCodec::H264)? else {
+            return Ok(());
+        };
+        let mut device = None;
+        // The adapter and output slot live through the call.
+        unsafe {
+            D3D11CreateDevice(
+                &adapter,
+                windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+        }
+        let device = device.ok_or_else(|| failure("No device"))?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 1920,
+            Height: 1080,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            ..Default::default()
+        };
+        let mut texture = None;
+        // The descriptor and output slot live through the call.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+        let texture = texture.ok_or_else(|| failure("No texture"))?;
+        let settings = Settings {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate: 6_000_000,
+            low_latency: true,
+        };
+        let mut pipeline = Pipeline::new(&device, VideoCodec::H264, (1920, 1080), settings)?;
+        let mut units = Vec::new();
+        for frame in 0..10 {
+            units.extend(pipeline.encode(
+                &texture,
+                frame * settings.ticks(),
+                Duration::from_millis(100),
+            )?);
+        }
+        let first = units.first().ok_or_else(|| failure("No encoded unit"))?;
+        // The phone configures its decoder from the SPS in the first unit.
+        assert!(
+            first
+                .windows(5)
+                .any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 0x1f == 7)
+        );
+        Ok(())
     }
 }
