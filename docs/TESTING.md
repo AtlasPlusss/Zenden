@@ -142,6 +142,16 @@ on the phone. Findings: the NVIDIA encoder only activates in a process that expo
 about 25–33 ms of latency and is a fallback, not a 60/120 FPS path. NVIDIA rejects the
 B-frame count property and keeps its low-latency default. No AV1 encoder is present.
 
+### GPU path on the phone
+
+1. Build with `cargo build --release` and start an extension in "up to 60 FPS".
+2. The stream metrics must read `… FPS · GPU · N ms · … desc.`; `CPU` means the
+   hardware encoder failed and the session fell back to the software path.
+3. Open a page that moves on every refresh on the extended display and measure host
+   CPU, GPU engines and phone frames as in the baseline above.
+4. In the phone menu choose **Cambiar a 1080p** (shown only when the phone decodes
+   1080p60). The phone must report `Vídeo · 1920 × 1080`. **NOT_EXECUTED** so far.
+
 ## Independent synthetic receiver
 
 1. Run `cargo run --locked -- --receive-synthetic 7800`. Use port `0` instead to
