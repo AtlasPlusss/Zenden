@@ -150,7 +150,11 @@ B-frame count property and keeps its low-latency default. No AV1 encoder is pres
 3. Open a page that moves on every refresh on the extended display and measure host
    CPU, GPU engines and phone frames as in the baseline above.
 4. In the phone menu choose **Cambiar a 1080p** (shown only when the phone decodes
-   1080p60). The phone must report `Vídeo · 1920 × 1080`. **NOT_EXECUTED** so far.
+   1080p60). The phone must report `Vídeo · 1920 × 1080`.
+
+PASSED on 2026-12-29 (`236aea6`, NVENC H.264, Galaxy A36, same page): 1080p60 at 59 FPS
+in the app log, 0.7 % host CPU (5.9 % of one core), 91 MB, 26.5 % GPU (video encode
+23.4 %, 3D 4.8 %), phone app 56 % CPU; SurfaceFlinger 1610 frames, 299 dropped.
 
 ### Resilient virtual display (phase 2)
 
