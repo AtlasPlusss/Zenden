@@ -17,6 +17,9 @@ android {
         versionName = "0.1.0"
     }
 
+    // The receiver engine is shared with the Tauri app in mobile/.
+    sourceSets["main"].java.srcDir("../../mobile/engine")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
