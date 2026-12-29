@@ -26,7 +26,7 @@ import org.json.JSONObject
 internal class Receiver(private val activity: MainActivity, private val web: WebView) : SurfaceHolder.Callback {
     enum class Mode { USB, WIFI, PATTERN, MANUAL }
 
-    private val root = web.parent as ViewGroup
+    private lateinit var root: ViewGroup
     private val video = SurfaceView(activity)
     private val touch = View(activity)
     private val main = Handler(Looper.getMainLooper())
@@ -70,11 +70,7 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
     )
 
     init {
-        root.setBackgroundColor(Color.BLACK)
         video.holder.addCallback(this)
-        // Behind the transparent page, so the web UI can draw over the video.
-        root.addView(video, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutVideo() }
         web.setBackgroundColor(Color.TRANSPARENT)
         web.addJavascriptInterface(Bridge(), "ZendenNative")
 
@@ -107,8 +103,16 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
             if (remoteGestures && !ignoreContactSequence) sendContacts(event)
             true
         }
-        // Above the page while streaming: touches go to the PC, not to the web UI.
-        root.addView(touch, FrameLayout.LayoutParams(-1, -1))
+        // Wry hands over the WebView before adding it to the window.
+        web.post {
+            root = web.parent as ViewGroup
+            root.setBackgroundColor(Color.BLACK)
+            // Behind the transparent page, so the web UI can draw over the video.
+            root.addView(video, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            // Above the page while streaming: touches go to the PC, not to the web UI.
+            root.addView(touch, FrameLayout.LayoutParams(-1, -1))
+            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutVideo() }
+        }
     }
 
     private inner class Bridge {
@@ -151,7 +155,7 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
 
     fun relayout() {
         contacts.cancel()
-        root.post { layoutVideo() }
+        if (::root.isInitialized) root.post { layoutVideo() }
     }
 
     private fun switchMode(mode: Mode) {
@@ -301,6 +305,7 @@ internal class Receiver(private val activity: MainActivity, private val web: Web
     }
 
     private fun layoutVideo() {
+        if (!::root.isInitialized) return
         val width = root.width
         val height = root.height
         if (width <= 0 || height <= 0) return
