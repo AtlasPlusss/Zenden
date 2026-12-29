@@ -90,9 +90,23 @@ three runs of `zenden-codec` on the current software path:
 
 Limits: the synthetic pattern compresses to 1.34 Mbit/s, so real desktop content will
 cost more. The current product has no 1080p or 120 Hz mode, so those have no baseline.
-**NOT_EXECUTED:** end-to-end streaming baseline (host CPU/GPU/memory, delivered FPS and
-latency at 720p30/720p60 over USB). No Android device was connected; it runs before
-phase 1 code is compared.
+
+End-to-end USB extension, develop `ec62bba`, release host and debug APK, Samsung
+Galaxy A36 (SM-A366E, 1080 × 2340, 120 Hz panel at 60 Hz), a video playing on the
+extended display, 30 s per mode:
+
+| Measure | 720p "up to 30 FPS" | 720p "up to 60 FPS" |
+| --- | ---: | ---: |
+| Host CPU, all `zenden.exe` processes (8 logical cores) | 7.3 % (58 % of one core) | 7.8 % (62 % of one core) |
+| Host working set | 97 MB | 96 MB |
+| Host GPU, sum of engines for those processes | 1.8 % | 2.5 % |
+| Phone app CPU (`top`) | 30 % | 33 % |
+| Phone frames, SurfaceFlinger average | 22.0 FPS, 64 dropped | 32.8 FPS, 42 dropped |
+| Phone frames, app 2 s log windows | not logged in this mode | 29–43 FPS, mostly 29–30 |
+
+The 60 FPS mode delivers about half its target while the GPU stays idle, consistent
+with the CPU conversion and software encoder in ADR-002. **NOT_EXECUTED:** end-to-end
+latency; the current build has no instrument for it. Phase 1 adds one.
 
 ## Independent synthetic receiver
 
