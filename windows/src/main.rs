@@ -11,6 +11,8 @@ mod codec;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod gpu_video;
+#[cfg(windows)]
 mod lan;
 #[cfg(windows)]
 mod live;
@@ -25,6 +27,13 @@ mod private_pipe;
 mod receiver;
 #[cfg(windows)]
 mod virtual_display;
+
+/// Asks NVIDIA Optimus to run Zenden on the discrete GPU, the only way its
+/// hardware encoder activates on hybrid laptops.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[used]
+pub static NvOptimusEnablement: u32 = 1;
 
 #[cfg(windows)]
 fn main() {

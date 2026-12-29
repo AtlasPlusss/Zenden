@@ -83,9 +83,12 @@ impl Paused {
             profile.height = self.height;
             profile.width = self.height * 16 / 9;
         }
-        let capture = Capture::start_with_profile(item, profile, self.cursor)?;
+        let capture = Capture::start_with_profile(item, profile, self.cursor, self.codec.device())?;
         if profile.interval < Duration::from_millis(20) {
             capture.set_frame_sink(self.codec.frame_sink())?;
+        }
+        if self.codec.device().is_some() {
+            capture.set_texture_sink(self.codec.texture_sink())?;
         }
         let _ = self.codec.control();
         Ok(Stream {
@@ -129,9 +132,13 @@ impl Stream {
         let width = match height {
             540 => 960,
             720 => 1280,
+            // Only the GPU path encodes 1080p; CPU readback keeps its bounds.
+            1080 if self.codec.device().is_some() => 0,
             _ => return Ok(()),
         };
-        self.capture.set_bounds(width, height)?;
+        if width != 0 {
+            self.capture.set_bounds(width, height)?;
+        }
         self.codec.resize(height)?;
         self.height = height;
         Ok(())
@@ -207,10 +214,17 @@ impl Stream {
         let elapsed = now.duration_since(last).as_secs_f64();
         if elapsed >= 1.0 {
             self.sample = Some((now, total));
-            self.metrics = format!(
-                "{:.0} FPS · {replaced} descartados",
-                (total - previous) as f64 / elapsed
-            );
+            // Most useful first: the panel cuts the end of long lines.
+            let path = if self.codec.encoder().is_some() {
+                "GPU"
+            } else {
+                "CPU"
+            };
+            self.metrics = format!("{:.0} FPS · {path}", (total - previous) as f64 / elapsed);
+            if let Some(latency) = self.codec.latency() {
+                self.metrics += &format!(" · {} ms", latency.as_millis());
+            }
+            self.metrics += &format!(" · {replaced} desc.");
         }
         Ok(true)
     }

@@ -72,6 +72,10 @@ enum Session {
     PhoneControl,
 }
 pub(crate) const HD_MAX_FRAME: usize = 512 * 1024;
+/// 1080p is offered only to receivers that ask for it, which accept this unit size.
+pub(crate) const FULL_MAX_FRAME: usize = 1024 * 1024;
+pub(crate) const FULL_WIDTH: usize = 1920;
+pub(crate) const FULL_HEIGHT: usize = 1080;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target {

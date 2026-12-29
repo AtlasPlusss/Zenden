@@ -17,8 +17,12 @@ internal object AndroidUsbProtocol {
     const val HD_HEIGHT = 720
     const val LIGHT_WIDTH = 960
     const val LIGHT_HEIGHT = 540
+    const val FULL_WIDTH = 1920
+    const val FULL_HEIGHT = 1080
     const val HD_FRAME_MICROS = 1_000_000L / 15
     const val HD_MAX_UNIT = 512 * 1024
+    /// Receive buffer; 1080p key frames from GPU hosts can exceed HD_MAX_UNIT.
+    const val FULL_MAX_UNIT = 1024 * 1024
     private const val HELLO_SMOOTH = 0x5a444133 // ZDA3
     private const val HELLO_PHONE = 0x5a444134 // ZDA4
     private const val HELLO_PHONE_RESIZE = 0x5a444135 // ZDA5
@@ -111,7 +115,8 @@ internal object AndroidUsbProtocol {
             val width = if (gestures == null) encodedWidth else encodedWidth and Int.MAX_VALUE
             val height = input.readInt()
             if ((width == HD_WIDTH && height == HD_HEIGHT) ||
-                (width == LIGHT_WIDTH && height == LIGHT_HEIGHT)) {
+                (width == LIGHT_WIDTH && height == LIGHT_HEIGHT) ||
+                (width == FULL_WIDTH && height == FULL_HEIGHT)) {
                 if (encodedWidth < 0) gestures?.invoke()
                 return -height
             }

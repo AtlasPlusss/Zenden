@@ -230,7 +230,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             layoutVideo()
         }
         resolution = button("Resolución") {
-            session?.resolution(videoHeightPx == AndroidUsbProtocol.HD_HEIGHT)
+            session?.resolution(nextHeight(videoHeightPx))
         }
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         controls.addView(scale, LinearLayout.LayoutParams(0, -2, 1f))
@@ -453,7 +453,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         streamInfo.text = "Vídeo · $width × $height"
                         videoHeightPx = height
                         resolution.visibility = if (interactive) View.VISIBLE else View.GONE
-                        resolution.text = if (height == AndroidUsbProtocol.HD_HEIGHT) "Cambiar a 540p" else "Cambiar a 720p"
+                        resolution.text = "Cambiar a ${nextHeight(height)}p"
                         videoAspect = width.toFloat() / height
                         layoutVideo()
                     }
@@ -535,6 +535,14 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             if (!receivingWifi || !foreground) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller?.show(WindowInsets.Type.systemBars())
         }
+    }
+
+    /// The resolution button cycles 540p, 720p and, when this device decodes it, 1080p.
+    private fun nextHeight(current: Int): Int = when (current) {
+        AndroidUsbProtocol.LIGHT_HEIGHT -> AndroidUsbProtocol.HD_HEIGHT
+        AndroidUsbProtocol.HD_HEIGHT ->
+            if (session?.supportsFull == true) AndroidUsbProtocol.FULL_HEIGHT else AndroidUsbProtocol.LIGHT_HEIGHT
+        else -> AndroidUsbProtocol.LIGHT_HEIGHT
     }
 
     private fun setMenu(visible: Boolean) {

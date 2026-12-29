@@ -8,12 +8,16 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HMODULE, S_OK};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+    ID3D11Multithread, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter1, IDXGIDevice};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
+use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::core::{AgileReference, Error, IInspectable, Interface, Result};
 
 const BUFFER_COUNT: i32 = 2;
@@ -79,10 +83,28 @@ pub(crate) enum CaptureUpdate {
 
 pub(crate) type FrameSink = Box<dyn Fn((Image, Instant)) -> Result<()> + Send>;
 
+/// Receives captured frames as GPU textures. It returns false to refuse them,
+/// which switches the capture back to CPU readback.
+pub(crate) type TextureSink = Box<dyn Fn(ID3D11Texture2D, Instant) -> Result<bool> + Send>;
+
+/// Hands captured frames to a GPU encoder without a CPU copy.
+struct GpuFrames {
+    sink: TextureSink,
+    /// Copies of the newest frames; the encoder converts one while the next is written.
+    ring: Vec<ID3D11Texture2D>,
+    next: usize,
+    next_copy: Option<Duration>,
+}
+
+// shortcut: three slots rely on the encoder converting each frame before two newer
+// ones arrive, which holds at 120 FPS on the measured GPUs; add fences if that changes.
+const GPU_RING: usize = 3;
+
 struct CaptureState {
     samples: Samples,
     preview: Readback,
     direct_preview: Option<FrameSink>,
+    gpu: Option<GpuFrames>,
     clear_preview: bool,
 }
 
@@ -99,17 +121,24 @@ pub(crate) struct Capture {
 impl Capture {
     #[cfg(test)]
     pub(crate) fn start(item: GraphicsCaptureItem) -> Result<Self> {
-        Self::start_with_profile(item, crate::preview::DEFAULT_PROFILE, true)
+        Self::start_with_profile(item, crate::preview::DEFAULT_PROFILE, true, None)
     }
 
     pub(crate) fn start_with_profile(
         item: GraphicsCaptureItem,
         profile: crate::preview::Profile,
         cursor: bool,
+        device: Option<ID3D11Device>,
     ) -> Result<Self> {
         let size = item.Size()?;
         validate_size(size)?;
-        let (device, surface_device) = create_device()?;
+        let (device, surface_device) = match device {
+            Some(device) => {
+                let surface = surface_device(&device)?;
+                (device, surface)
+            }
+            None => create_device(None)?,
+        };
         let preview = Readback::new(device.clone(), size, profile)?;
         let worker_device = AgileReference::new(&surface_device)?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -129,6 +158,7 @@ impl Capture {
             samples: Samples::new(size),
             preview,
             direct_preview: None,
+            gpu: None,
             clear_preview: false,
         }));
         let mut capture = Self {
@@ -195,6 +225,19 @@ impl Capture {
             .lock()
             .map_err(|_| Error::from_hresult(E_FAIL))?
             .direct_preview = Some(sink);
+        Ok(())
+    }
+
+    pub(crate) fn set_texture_sink(&self, sink: TextureSink) -> Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| Error::from_hresult(E_FAIL))?
+            .gpu = Some(GpuFrames {
+            sink,
+            ring: Vec::new(),
+            next: 0,
+            next_copy: None,
+        });
         Ok(())
     }
 
@@ -275,6 +318,21 @@ fn receive_frame(
             sink(preview)?;
         }
         let timestamp = frame.SystemRelativeTime()?.Duration;
+        if let Some(gpu) = state.gpu.as_mut() {
+            if offer_texture(
+                gpu,
+                &frame,
+                size,
+                timestamp,
+                state.preview.interval(),
+                arrived,
+            )? {
+                state.samples.publish(timestamp, arrived);
+                return Ok(None);
+            }
+            // The encoder refused GPU frames; continue with CPU readback.
+            state.gpu = None;
+        }
         state.preview.offer(&frame, timestamp, arrived)?;
         state.samples.publish(timestamp, arrived);
         Ok(None)
@@ -285,9 +343,77 @@ fn receive_frame(
         state.samples.latest = None;
         state.samples.size = size;
         state.preview.resize(size);
+        if let Some(gpu) = state.gpu.as_mut() {
+            gpu.ring.clear();
+        }
         state.clear_preview = true;
     }
     Ok(())
+}
+
+fn offer_texture(
+    gpu: &mut GpuFrames,
+    frame: &windows::Graphics::Capture::Direct3D11CaptureFrame,
+    size: SizeInt32,
+    timestamp: i64,
+    interval: Duration,
+    arrived: Instant,
+) -> Result<bool> {
+    let presented = Duration::from_nanos((timestamp.max(0) as u64).saturating_mul(100));
+    let Some(next_copy) = crate::preview::advance_copy(gpu.next_copy, presented, interval) else {
+        return Ok(true);
+    };
+    let access = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?;
+    // The frame keeps the source surface alive through the copy submission.
+    let source = unsafe { access.GetInterface::<ID3D11Texture2D>()? };
+    let device = unsafe { source.GetDevice()? };
+    if gpu.ring.is_empty() {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.Width as u32,
+            Height: size.Height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            ..Default::default()
+        };
+        for _ in 0..GPU_RING {
+            let mut texture = None;
+            // The descriptor and output slot live through the call.
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+            gpu.ring
+                .push(texture.ok_or_else(|| Error::from_hresult(E_FAIL))?);
+        }
+    }
+    let target = gpu.ring[gpu.next].clone();
+    gpu.next = (gpu.next + 1) % gpu.ring.len();
+    let region = D3D11_BOX {
+        left: 0,
+        top: 0,
+        front: 0,
+        right: size.Width as u32,
+        bottom: size.Height as u32,
+        back: 1,
+    };
+    // Both textures belong to the capture device and the region fits both.
+    unsafe {
+        device.GetImmediateContext()?.CopySubresourceRegion(
+            &target,
+            0,
+            0,
+            0,
+            0,
+            &source,
+            0,
+            Some(&region),
+        );
+    }
+    gpu.next_copy = Some(next_copy);
+    (gpu.sink)(target, arrived)
 }
 
 fn validate_size(size: SizeInt32) -> Result<()> {
@@ -302,15 +428,28 @@ fn validate_size(size: SizeInt32) -> Result<()> {
     Ok(())
 }
 
-fn create_device() -> Result<(ID3D11Device, IDirect3DDevice)> {
+/// A capture device on `adapter`, usable by the GPU encoder of that adapter.
+pub(crate) fn gpu_device(adapter: &IDXGIAdapter1) -> Result<ID3D11Device> {
+    Ok(create_device(Some(adapter))?.0)
+}
+
+fn create_device(adapter: Option<&IDXGIAdapter1>) -> Result<(ID3D11Device, IDirect3DDevice)> {
     let mut device = None;
-    // The output slot is writable for the call. No adapter or context is supplied.
+    let driver = if adapter.is_some() {
+        D3D_DRIVER_TYPE_UNKNOWN
+    } else {
+        D3D_DRIVER_TYPE_HARDWARE
+    };
+    // The output slot is writable for the call. The adapter outlives it.
     unsafe {
         D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            adapter
+                .map(|adapter| adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>())
+                .transpose()?
+                .as_ref(),
+            driver,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             None,
             D3D11_SDK_VERSION,
             Some(&mut device),
@@ -319,10 +458,21 @@ fn create_device() -> Result<(ID3D11Device, IDirect3DDevice)> {
         )?;
     }
     let device = device.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+    // GPU encoders use the immediate context from their own thread.
+    let _ = unsafe {
+        device
+            .GetImmediateContext()?
+            .cast::<ID3D11Multithread>()?
+            .SetMultithreadProtected(true)
+    };
+    let surface = surface_device(&device)?;
+    Ok((device, surface))
+}
+
+fn surface_device(device: &ID3D11Device) -> Result<IDirect3DDevice> {
     let dxgi = device.cast::<IDXGIDevice>()?;
     // The DXGI device remains alive through the interop call.
-    let surface_device = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
-    Ok((device, surface_device))
+    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()
 }
 
 #[cfg(test)]
