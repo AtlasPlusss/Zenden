@@ -104,9 +104,35 @@ extended display, 30 s per mode:
 | Phone frames, SurfaceFlinger average | 22.0 FPS, 64 dropped | 32.8 FPS, 42 dropped |
 | Phone frames, app 2 s log windows | not logged in this mode | 29–43 FPS, mostly 29–30 |
 
-The 60 FPS mode delivers about half its target while the GPU stays idle, consistent
-with the CPU conversion and software encoder in ADR-002. **NOT_EXECUTED:** end-to-end
-latency; the current build has no instrument for it. Phase 1 adds one.
+The 60 FPS mode delivered about half its target, but the test video was most likely
+30 FPS content and Windows Graphics Capture only delivers changed frames, so this run
+does not isolate the software path as the cause. Repeat with content that changes at
+60 FPS or more. **NOT_EXECUTED:** end-to-end latency; the current build has no
+instrument for it. Phase 1 adds one.
+
+### Hardware video engine diagnostic
+
+`cargo run --release --bin zenden-hwcodec` lists the hardware encoders of every GPU,
+then for each one scrolls a 1920 × 1080 GPU pattern, converts it to NV12 with the D3D11
+video processor and encodes 240 frames paced at the mode's rate. Latency runs from the
+texture copy to the encoded unit. H.264 output is checked with the software decoder.
+Recorded 2026-12-28, same machine, synthetic pattern (bitrates below target are
+expected for it):
+
+| Encoder | 720p60 latency mean / p95 | 1080p60 | 1080p120, achieved FPS |
+| --- | ---: | ---: | ---: |
+| NVIDIA H.264 (NVENC) | 3.7 / 5.7 ms | 4.2 / 10.7 ms | 5.8 / 12.4 ms, 113 |
+| NVIDIA HEVC (NVENC) | 3.0 / 3.8 ms | 5.8 / 12.1 ms | 4.0 / 4.8 ms, 120 |
+| Intel Quick Sync H.264 | 25.6 / 33.0 ms | 23.7 / 33.0 ms | 31.9 / 33.0 ms, 63 |
+| Intel Quick Sync HEVC | 32.5 / 34.0 ms | 32.1 / 36.7 ms | 34.6 / 37.5 ms, 58 |
+
+GPU conversion takes 0.2–0.7 ms of CPU time per frame. Every encoder put parameter
+sets in its first unit. The software check decoded 240/240 H.264 frames at 720p and
+refused the 1080p streams (`MF_E_NO_MORE_TYPES`); 1080p decode stays to be validated
+on the phone. Findings: the NVIDIA encoder only activates in a process that exports
+`NvOptimusEnablement` on this hybrid laptop; Intel encodes one frame at a time with
+about 25–33 ms of latency and is a fallback, not a 60/120 FPS path. NVIDIA rejects the
+B-frame count property and keeps its low-latency default. No AV1 encoder is present.
 
 ## Independent synthetic receiver
 

@@ -10,10 +10,10 @@ use windows::Win32::System::Variant::{
 };
 use windows::core::{Error, GUID, Interface, Result};
 
-struct Runtime;
+pub(crate) struct Runtime;
 
 impl Runtime {
-    fn start() -> Result<Self> {
+    pub(crate) fn start() -> Result<Self> {
         // This guard and all transforms stay on the calling thread.
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
@@ -433,11 +433,11 @@ pub(crate) fn failure(message: &'static str) -> Error {
     Error::new(E_FAIL, message)
 }
 
-fn packed(first: u32, second: u32) -> u64 {
+pub(crate) fn packed(first: u32, second: u32) -> u64 {
     (u64::from(first) << 32) | u64::from(second)
 }
 
-fn media_type(format: &GUID, settings: Settings) -> Result<IMFMediaType> {
+pub(crate) fn media_type(format: &GUID, settings: Settings) -> Result<IMFMediaType> {
     // All attribute keys and values are fixed video settings for the diagnostic.
     unsafe {
         let kind = MFCreateMediaType()?;

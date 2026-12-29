@@ -4,6 +4,12 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-env-changed=ZENDEN_DISPLAY_DRIVER");
     println!("cargo:rerun-if-env-changed=ZENDEN_TEST_DRIVER");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Hybrid laptops expose NVENC only to processes that opt in to the NVIDIA GPU.
+        println!("cargo:rustc-link-arg-bin=zenden-hwcodec=/EXPORT:NvOptimusEnablement,DATA");
+        println!("cargo:rustc-link-arg-bin=zenden-hwcodec=/NOEXP");
+        println!("cargo:rustc-link-arg-bin=zenden-hwcodec=/NOIMPLIB");
+    }
     let path = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
         .join("test_driver.rs");
     let mut files = String::from("pub(super) static DRIVER: &[(&str, &[u8])] = &[\n");

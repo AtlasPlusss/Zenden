@@ -16,7 +16,7 @@
 | Task | Status | Acceptance |
 | --- | --- | --- |
 | TASK-037 · Phase 0: plan, scope docs and baseline | COMPLETED | Plan, scope and ADR-002 in develop. Codec and end-to-end USB baselines recorded in TESTING.md. Latency is NOT_EXECUTED: no instrument in the current build; phase 1 adds one. |
-| TASK-038 · Phase 1: hardware video engine | PLANNED | See [ADR-002](decisions/ADR-002-hardware-video-engine.md) and [REDESIGN.md](REDESIGN.md). |
+| TASK-038 · Phase 1: hardware video engine | IN_PROGRESS | See [ADR-002](decisions/ADR-002-hardware-video-engine.md) and [REDESIGN.md](REDESIGN.md). |
 
 The Master Agent owns the PC work. See the [host plan](WINDOWS-HOST-PLAN.md) for the
 toolchain assessment, reuse decisions and acceptance checks. The approved Android
