@@ -76,6 +76,24 @@ See the [Microsoft encoder](https://learn.microsoft.com/en-us/windows/win32/medf
 [Microsoft decoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-decoder),
 and [AVC licensing program](https://www.via-la.com/licensing-programs/avc-h-264/).
 
+## Zenden 2.0 baseline
+
+Recorded on 2026-12-28 for [ADR-002](decisions/ADR-002-hardware-video-engine.md),
+same machine (Intel Core i5-10300H, GTX 1650, Windows 11 build 26300), release build,
+three runs of `zenden-codec` on the current software path:
+
+| Measure, 1280 × 720 synthetic frames | Range of three runs |
+| --- | ---: |
+| BGRA to NV12 on the CPU | 1.54–1.72 ms |
+| Software H.264 encode | 0.88–0.94 ms |
+| Software H.264 decode | 0.47–0.49 ms |
+
+Limits: the synthetic pattern compresses to 1.34 Mbit/s, so real desktop content will
+cost more. The current product has no 1080p or 120 Hz mode, so those have no baseline.
+**NOT_EXECUTED:** end-to-end streaming baseline (host CPU/GPU/memory, delivered FPS and
+latency at 720p30/720p60 over USB). No Android device was connected; it runs before
+phase 1 code is compared.
+
 ## Independent synthetic receiver
 
 1. Run `cargo run --locked -- --receive-synthetic 7800`. Use port `0` instead to

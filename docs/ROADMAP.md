@@ -1,5 +1,11 @@
 # Roadmap
 
+**Current plan:** the owner approved the Zenden 2.0 redesign on 2026-12-28. Its ten
+phases in [REDESIGN.md](REDESIGN.md#6-plan-por-fases) replace the table below for new
+work: baseline, hardware video engine, resilient virtual display, Tauri phone app,
+Tauri desktop app, discovery, Wi-Fi, phone-to-PC view, new features, packaging.
+The table and scope notes below record the original plan.
+
 The owner approved Windows x64, a Rust sender and a desktop diagnostic receiver on
 2026-12-11. Milestone implementation details remain proposed pending technology evaluation.
 
