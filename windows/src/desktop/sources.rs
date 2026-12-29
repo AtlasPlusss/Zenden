@@ -358,6 +358,23 @@ pub(super) fn known_extension(
     Ok(None)
 }
 
+/// A capture item for the monitor named `name`, if Windows still lists it.
+pub(super) fn item_for(owner: HWND, name: &[u16; 32]) -> Result<Option<GraphicsCaptureItem>> {
+    for source in available(owner, None, Kind::Display)? {
+        if let Target::Display(monitor, found) = source.target
+            && found == *name
+        {
+            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            // The monitor handle was enumerated just now.
+            return match unsafe { interop.CreateForMonitor(monitor) } {
+                Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => Ok(None),
+                result => result.map(Some),
+            };
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn refresh(
     owner: HWND,
     list: HWND,

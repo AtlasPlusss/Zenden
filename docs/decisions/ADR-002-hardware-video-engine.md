@@ -59,7 +59,7 @@ Phase 1 is done when 1080p60 is stable over USB with clearly lower CPU use than 
 baseline in [TESTING.md](../TESTING.md#zenden-20-baseline), and 1080p120 is measured.
 
 Status on 2026-12-29: 720p60 over USB passed on the GTX 1650 with the CPU of one
-core at 6 % instead of 82 % and about 3 ms capture-to-send latency. 1080p over USB
-is implemented but NOT_EXECUTED on the phone. 1080p120 encode was measured in
+core at 6 % instead of 82 % and about 3 ms capture-to-send latency. 1080p60 over USB
+PASSED on the same phone at 59 FPS and 6 % of one core (30 s run). 1080p120 encode was measured in
 `zenden-hwcodec` (NVENC HEVC 120 FPS, 4 ms); a 120 Hz capture needs the 120 Hz virtual
 monitor mode from phase 2.

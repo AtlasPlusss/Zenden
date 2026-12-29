@@ -150,7 +150,32 @@ B-frame count property and keeps its low-latency default. No AV1 encoder is pres
 3. Open a page that moves on every refresh on the extended display and measure host
    CPU, GPU engines and phone frames as in the baseline above.
 4. In the phone menu choose **Cambiar a 1080p** (shown only when the phone decodes
-   1080p60). The phone must report `Vídeo · 1920 × 1080`. **NOT_EXECUTED** so far.
+   1080p60). The phone must report `Vídeo · 1920 × 1080`.
+
+PASSED on 2026-12-29 (`236aea6`, NVENC H.264, Galaxy A36, same page): 1080p60 at 59 FPS
+in the app log, 0.7 % host CPU (5.9 % of one core), 91 MB, 26.5 % GPU (video encode
+23.4 %, 3D 4.8 %), phone app 56 % CPU; SurfaceFlinger 1610 frames, 299 dropped.
+
+### Resilient virtual display (phase 2)
+
+1. Extend to the phone over USB and open a full-screen game or video on the main
+   display.
+2. Unplug the cable. The game must keep running and no window may move; Zenden shows
+   `Conexión perdida. Reconectando…` with the seconds left.
+3. Plug the cable back with Zenden open on the phone. The image must return on the
+   same virtual monitor within a few seconds.
+4. Unplug again and wait for the grace period (2 min). Zenden then removes the
+   monitor and says so. **Stop** during the wait removes it at once.
+5. `%LOCALAPPDATA%\Zenden\disconnects.log` lists each drop, reconnect and removal.
+6. With a new or upgraded `C:\VirtualDisplayDriver\option.txt`, the Zenden monitor
+   must offer 30, 60 and 120 Hz in Windows display settings.
+
+PASSED on 2026-12-29 (`236aea6`, Galaxy A36 over USB, extended at 1080p60): with a
+game open on the main display the cable was unplugged; the game kept running and no
+window moved. After plugging it back the image returned by itself. The log shows the
+drop at 09:09:54 and `Reconectado.` at 09:10:07, 13 s later including about 10 s unplugged.
+Windows offered 1280 × 720 at 120 Hz on the Zenden monitor. Steps 4 (grace expiry)
+and the Wi-Fi drop are NOT_EXECUTED.
 
 ## Independent synthetic receiver
 
