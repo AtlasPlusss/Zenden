@@ -1,0 +1,22 @@
+[package]
+name = "zenden-mobile"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "zenden_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

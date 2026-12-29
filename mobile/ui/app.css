@@ -1,0 +1,121 @@
+:root {
+  color-scheme: dark;
+  --bg: #111418;
+  --panel: #1b1f25;
+  --line: #2c323b;
+  --text: #e8eaed;
+  --muted: #a3aab4;
+  --accent: #4f8cff;
+  font-family: system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* The video surface sits behind the page; streaming makes the page see-through. */
+body.streaming { background: transparent; }
+body.streaming #home { display: none; }
+
+#home {
+  min-height: 100vh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 20px;
+  padding: max(env(safe-area-inset-top), 16px) 20px max(env(safe-area-inset-bottom), 16px);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--accent);
+  font-size: 22px;
+}
+
+.card {
+  width: min(100%, 420px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+}
+
+.status {
+  margin: 0 0 16px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.45;
+}
+
+.pairing {
+  font-family: ui-monospace, monospace;
+  text-align: center;
+  user-select: text;
+  word-break: break-all;
+}
+
+.actions, .row { display: grid; gap: 8px; }
+.row { grid-template-columns: 1fr 1fr; }
+
+button {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #252a32;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+}
+
+button:active { background: #2f3540; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+[hidden] { display: none !important; }
+
+.more { margin-top: 12px; }
+.more summary { padding: 12px 4px; color: var(--muted); }
+.more button { margin-top: 8px; }
+
+.sheet {
+  position: fixed;
+  inset: auto 0 0;
+  display: grid;
+  gap: 8px;
+  padding: 16px 16px max(env(safe-area-inset-bottom), 12px);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  background: var(--panel);
+}
+
+.sheet h2 { margin: 0 0 4px; font-size: 18px; text-align: center; }
+
+.hint {
+  position: fixed;
+  left: 50%;
+  bottom: 32px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgb(17 20 24 / 0.9);
+  font-size: 14px;
+}

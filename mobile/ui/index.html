@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zenden</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="home">
+  <header class="brand"><span class="mark" aria-hidden="true">Z</span>Zenden</header>
+  <section class="card">
+    <p id="status" class="status" aria-live="polite">Conecta el teléfono al PC por USB y abre Zenden en Windows.</p>
+    <p id="pairing" class="pairing" hidden></p>
+    <div class="actions">
+      <button data-listen="USB">Escuchar por USB</button>
+      <button data-listen="WIFI">Escuchar por Wi-Fi</button>
+    </div>
+    <details class="more">
+      <summary>Más opciones</summary>
+      <button data-listen="PATTERN">Probar patrón</button>
+      <button data-listen="MANUAL">Enlace manual USB</button>
+      <button id="stop">Desconectar</button>
+    </details>
+  </section>
+</main>
+
+<section id="options" class="sheet" hidden aria-label="Opciones de la transmisión">
+  <h2 id="video-info">Opciones</h2>
+  <div class="row">
+    <button id="fill">Rellenar pantalla</button>
+    <button id="resolution" hidden>Resolución</button>
+  </div>
+  <button id="resume" class="primary">Volver al vídeo</button>
+  <button id="end">Salir de la transmisión</button>
+</section>
+<p id="hint" class="hint" hidden>Doble toque para abrir las opciones</p>
+<script src="app.js"></script>
+</body>
+</html>
