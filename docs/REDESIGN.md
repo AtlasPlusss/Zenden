@@ -218,7 +218,7 @@ anterior funciona, salvo las marcadas como paralelas.
 - *Estado 2026-12-29:* implementados el tiempo de gracia (fijo en 2 min hasta la pantalla
   de Ajustes), la reconexión automática sobre el mismo monitor, el registro de motivos en
   `%LOCALAPPDATA%\Zenden\disconnects.log`, la comprobación del driver al abrir y los modos
-  30/60/120 Hz en `option.txt`. Falta la prueba de desenchufar en una partida.
+  30/60/120 Hz en `option.txt`. Prueba de desenchufar en plena partida: PASSED (el juego siguió y la imagen volvió sola).
 
 ### Fase 3 · App del teléfono en Tauri (extensión)
 - Proyecto Tauri 2 Android con plugin nativo: decodificación `MediaCodec` en modo baja
