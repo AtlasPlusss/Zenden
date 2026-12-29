@@ -14,9 +14,11 @@
 html, body {
   margin: 0;
   min-height: 100%;
-  background: var(--bg);
   color: var(--text);
 }
+
+/* Only body: its background paints the canvas, so clearing it reveals the video. */
+body { background: var(--bg); }
 
 /* The video surface sits behind the page; streaming makes the page see-through. */
 body.streaming { background: transparent; }
