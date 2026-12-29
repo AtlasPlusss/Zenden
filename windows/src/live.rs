@@ -1,5 +1,6 @@
 use crate::android_usb::{
-    self, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, LIGHT_HEIGHT, LIGHT_WIDTH, SMOOTH_SETTINGS,
+    self, FULL_HEIGHT, FULL_MAX_FRAME, FULL_WIDTH, HD_HEIGHT, HD_MAX_FRAME, HD_WIDTH, LIGHT_HEIGHT,
+    LIGHT_WIDTH, SMOOTH_SETTINGS,
 };
 use crate::codec::{Codec, Settings, StreamEncoder, convert_bgra, failure};
 use crate::gpu_video::{Pipeline, VideoCodec};
@@ -515,6 +516,7 @@ fn control_record(packet: [u8; 5]) -> Option<Control> {
     match packet {
         [1, 0, 0, 0, 0] => Some(Control::Resize(LIGHT_HEIGHT)),
         [2, 0, 0, 0, 0] => Some(Control::Resize(HD_HEIGHT)),
+        [4, 0, 0, 0, 0] => Some(Control::Resize(FULL_HEIGHT)),
         [3, a, b, c, d] => Some(Control::Tap(
             u16::from_be_bytes([a, b]),
             u16::from_be_bytes([c, d]),
@@ -673,19 +675,28 @@ fn encode_live(
             writer.flush()?;
             actions_accepted = true;
         }
+        // The CPU path only scales to 720p and 540p, so 1080p needs the GPU path.
+        let gpu = device.is_some()
+            && !mailbox
+                .0
+                .lock()
+                .map_err(|_| failure("USB queue failed"))?
+                .gpu_refused;
         if let Some(h) = height
             && h != settings.height
+            && (h != FULL_HEIGHT || gpu)
         {
             settings.height = h;
-            settings.width = if h == HD_HEIGHT {
-                HD_WIDTH
-            } else {
-                LIGHT_WIDTH
+            settings.width = match h {
+                FULL_HEIGHT => FULL_WIDTH,
+                HD_HEIGHT => HD_WIDTH,
+                _ => LIGHT_WIDTH,
             };
-            settings.bitrate = if h == HD_HEIGHT && settings.fps == 60 {
-                10_000_000
-            } else {
-                6_000_000
+            settings.bitrate = match (h, settings.fps) {
+                (FULL_HEIGHT, 60..) => 20_000_000,
+                (FULL_HEIGHT, _) => 12_000_000,
+                (HD_HEIGHT, 60..) => 10_000_000,
+                _ => 6_000_000,
             };
             encoder = StreamEncoder::new(settings)?;
             pipeline = None;
@@ -751,6 +762,15 @@ fn encode_live(
                             q.gpu_refused = true;
                             q.texture = None;
                             previous = None;
+                            drop(q);
+                            if settings.height == FULL_HEIGHT {
+                                // The CPU path cannot produce 1080p.
+                                settings.width = HD_WIDTH;
+                                settings.height = HD_HEIGHT;
+                                settings.bitrate = 10_000_000;
+                                encoder = StreamEncoder::new(settings)?;
+                                announce = true;
+                            }
                             continue;
                         }
                     }
@@ -765,6 +785,11 @@ fn encode_live(
         if units.is_empty() {
             continue;
         }
+        let max_frame = if settings.height == FULL_HEIGHT {
+            FULL_MAX_FRAME
+        } else {
+            HD_MAX_FRAME
+        };
         if announce {
             let mut header = format_header(sequence, settings);
             if gestures {
@@ -774,7 +799,7 @@ fn encode_live(
             announce = false;
         }
         for unit in &units {
-            private_pipe::write_frame(&mut writer, sequence, unit, HD_MAX_FRAME)?;
+            private_pipe::write_frame(&mut writer, sequence, unit, max_frame)?;
             sequence += 1;
         }
         writer.flush()?;
@@ -1050,6 +1075,17 @@ mod tests {
         assert_eq!(touch_record([22, 0, 0, 0, 0], false), Some(Touch::Cancel));
         assert_eq!(touch_record([22, 0, 1, 0, 0], false), None);
         assert_eq!(touch_record([23, 0, 0, 0, 0], false), None);
+    }
+
+    #[test]
+    fn resolution_records_map_to_each_supported_height() {
+        for (opcode, height) in [(1, LIGHT_HEIGHT), (2, HD_HEIGHT), (4, FULL_HEIGHT)] {
+            assert!(matches!(
+                control_record([opcode, 0, 0, 0, 0]),
+                Some(Control::Resize(h)) if h == height
+            ));
+        }
+        assert!(control_record([5, 0, 0, 0, 0]).is_none());
     }
 
     #[test]

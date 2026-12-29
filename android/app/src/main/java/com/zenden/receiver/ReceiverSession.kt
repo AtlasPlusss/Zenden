@@ -32,8 +32,14 @@ internal class ReceiverSession(
     private val gate = Any()
     @Volatile private var controls: java.util.concurrent.ArrayBlockingQueue<ByteArray>? = null
 
-    fun resolution(light: Boolean) {
-        controls?.offer(byteArrayOf(if (light) 1 else 2, 0, 0, 0, 0))
+    /// Asks the host for 540, 720 or 1080 lines. Hosts without a GPU encoder ignore 1080.
+    fun resolution(height: Int) {
+        val opcode = when (height) {
+            AndroidUsbProtocol.LIGHT_HEIGHT -> 1
+            AndroidUsbProtocol.FULL_HEIGHT -> 4
+            else -> 2
+        }
+        controls?.offer(byteArrayOf(opcode.toByte(), 0, 0, 0, 0))
     }
 
     fun tap(x: Float, y: Float) {
@@ -60,6 +66,10 @@ internal class ReceiverSession(
 
     private val hdFastDecoder by lazy { findFastDecoder(AndroidUsbProtocol.HD_WIDTH, AndroidUsbProtocol.HD_HEIGHT) }
     private val lightFastDecoder by lazy { findFastDecoder(AndroidUsbProtocol.LIGHT_WIDTH, AndroidUsbProtocol.LIGHT_HEIGHT) }
+    private val fullFastDecoder by lazy { findFastDecoder(AndroidUsbProtocol.FULL_WIDTH, AndroidUsbProtocol.FULL_HEIGHT) }
+
+    /// Whether this device decodes 1080p at 60 FPS, so the 1080p option makes sense.
+    val supportsFull: Boolean get() = fullFastDecoder != null
 
     private fun findFastDecoder(width: Int, height: Int): String? {
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
@@ -230,15 +240,16 @@ internal class ReceiverSession(
     ): Int {
         val light = if (initial == 0) mode == AndroidUsbProtocol.Mode.FAST_LIGHT
             else initial == AndroidUsbProtocol.LIGHT_HEIGHT
-        val width = if (light) AndroidUsbProtocol.LIGHT_WIDTH else if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
-        val height = if (light) AndroidUsbProtocol.LIGHT_HEIGHT else if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
+        val full = initial == AndroidUsbProtocol.FULL_HEIGHT
+        val width = if (full) AndroidUsbProtocol.FULL_WIDTH else if (light) AndroidUsbProtocol.LIGHT_WIDTH else if (hd) AndroidUsbProtocol.HD_WIDTH else SyntheticProtocol.WIDTH
+        val height = if (full) AndroidUsbProtocol.FULL_HEIGHT else if (light) AndroidUsbProtocol.LIGHT_HEIGHT else if (hd) AndroidUsbProtocol.HD_HEIGHT else SyntheticProtocol.HEIGHT
         val frameMicros = when (mode) {
             AndroidUsbProtocol.Mode.SMOOTH -> 1_000_000L / 30
             AndroidUsbProtocol.Mode.FAST, AndroidUsbProtocol.Mode.FAST_LIGHT -> 1_000_000L / 60
             AndroidUsbProtocol.Mode.HD -> AndroidUsbProtocol.HD_FRAME_MICROS
             else -> SyntheticProtocol.FRAME_MICROS
         }
-        val buffer = ByteArray(if (hd) AndroidUsbProtocol.HD_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
+        val buffer = ByteArray(if (hd) AndroidUsbProtocol.FULL_MAX_UNIT else SyntheticProtocol.MAX_UNIT)
         fun readUnit(sequence: Long): Int? =
             if (usbKey != null) AndroidUsbProtocol.readUnit(input, sequence, buffer, gestures, actions)
             else SyntheticProtocol.readUnit(input, sequence.toInt(), buffer)
@@ -262,7 +273,7 @@ internal class ReceiverSession(
         }
 
         val decoder = if (mode.isFast) {
-            val name = (if (light) lightFastDecoder else hdFastDecoder)
+            val name = (if (full) fullFastDecoder else if (light) lightFastDecoder else hdFastDecoder)
                 ?: throw IOException("The device cannot decode the negotiated 60 fps profile")
             MediaCodec.createByCodecName(name)
         } else {

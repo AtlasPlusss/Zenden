@@ -132,9 +132,13 @@ impl Stream {
         let width = match height {
             540 => 960,
             720 => 1280,
+            // Only the GPU path encodes 1080p; CPU readback keeps its bounds.
+            1080 if self.codec.device().is_some() => 0,
             _ => return Ok(()),
         };
-        self.capture.set_bounds(width, height)?;
+        if width != 0 {
+            self.capture.set_bounds(width, height)?;
+        }
         self.codec.resize(height)?;
         self.height = height;
         Ok(())
