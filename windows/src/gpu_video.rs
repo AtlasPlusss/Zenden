@@ -375,6 +375,7 @@ fn fit(input: (u32, u32), output: (u32, u32)) -> RECT {
 pub(crate) struct Pipeline {
     converter: Converter,
     encoder: HardwareEncoder,
+    submitted: Instant,
 }
 
 impl Pipeline {
@@ -393,6 +394,7 @@ impl Pipeline {
         Ok(Self {
             converter: Converter::new(device, input, output)?,
             encoder: HardwareEncoder::new(&info, device, settings)?,
+            submitted: Instant::now(),
         })
     }
 
@@ -404,6 +406,18 @@ impl Pipeline {
         &self.encoder.name
     }
 
+    /// Whether a recent frame has not produced its unit yet. After 200 ms the
+    /// unit is treated as dropped so an idle stream stops polling.
+    pub(crate) fn pending(&self) -> bool {
+        self.encoder.outstanding > 0 && self.submitted.elapsed() < Duration::from_millis(200)
+    }
+
+    /// Collects units that became ready without submitting a frame.
+    pub(crate) fn drain(&mut self) -> Result<Vec<Vec<u8>>> {
+        let units = self.encoder.wait_output(Instant::now())?;
+        Ok(units.into_iter().map(|(_, unit)| unit).collect())
+    }
+
     /// Encodes one frame and waits up to `wait` for its unit. Units the encoder
     /// delays beyond that arrive with a later frame, in order.
     pub(crate) fn encode(
@@ -413,6 +427,7 @@ impl Pipeline {
         wait: Duration,
     ) -> Result<Vec<Vec<u8>>> {
         let nv12 = self.converter.convert(texture)?;
+        self.submitted = Instant::now();
         let mut units = self.encoder.push(&nv12, timestamp)?;
         units.extend(self.encoder.wait_output(Instant::now() + wait)?);
         Ok(units.into_iter().map(|(_, unit)| unit).collect())

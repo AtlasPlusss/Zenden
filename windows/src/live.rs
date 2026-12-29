@@ -659,7 +659,13 @@ fn encode_live(
     let mut last_change = None;
     let mut actions_accepted = false;
     loop {
-        let input = next_input(mailbox, Some(Duration::from_millis(500)))?;
+        // A pipelining encoder may still hold the last frame; poll it while the screen is static.
+        let idle = if pipeline.as_ref().is_some_and(Pipeline::pending) {
+            Duration::from_millis(2)
+        } else {
+            Duration::from_millis(500)
+        };
+        let input = next_input(mailbox, Some(idle))?;
         if matches!(input, Input::Stopped) {
             return Ok(());
         }
@@ -711,6 +717,25 @@ fn encode_live(
                 previous = Some((Source::Texture(texture), at, g));
             }
             _ if !announce || !matches!(&previous, Some((_, _, g)) if *g == generation) => {
+                if let Some(pipeline) = pipeline.as_mut().filter(|p| p.pending())
+                    && !announce
+                {
+                    let units = pipeline.drain()?;
+                    let max_frame = max_frame(settings);
+                    for unit in &units {
+                        private_pipe::write_frame(&mut writer, sequence, unit, max_frame)?;
+                        sequence += 1;
+                    }
+                    if !units.is_empty() {
+                        writer.flush()?;
+                        mailbox
+                            .0
+                            .lock()
+                            .map_err(|_| failure("USB queue failed"))?
+                            .sent = sequence;
+                    }
+                    continue;
+                }
                 private_pipe::write_heartbeat(&mut writer, sequence)?;
                 writer.flush()?;
                 continue;
@@ -785,11 +810,7 @@ fn encode_live(
         if units.is_empty() {
             continue;
         }
-        let max_frame = if settings.height == FULL_HEIGHT {
-            FULL_MAX_FRAME
-        } else {
-            HD_MAX_FRAME
-        };
+        let max_frame = max_frame(settings);
         if announce {
             let mut header = format_header(sequence, settings);
             if gestures {
@@ -807,6 +828,14 @@ fn encode_live(
         q.sent = sequence;
         q.latency.0 += captured.elapsed();
         q.latency.1 += 1;
+    }
+}
+
+fn max_frame(settings: Settings) -> usize {
+    if settings.height == FULL_HEIGHT {
+        FULL_MAX_FRAME
+    } else {
+        HD_MAX_FRAME
     }
 }
 
