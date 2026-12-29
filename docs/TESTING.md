@@ -173,7 +173,7 @@ in the app log, 0.7 % host CPU (5.9 % of one core), 91 MB, 26.5 % GPU (video enc
 PASSED on 2026-12-29 (`236aea6`, Galaxy A36 over USB, extended at 1080p60): with a
 game open on the main display the cable was unplugged; the game kept running and no
 window moved. After plugging it back the image returned by itself. The log shows the
-drop at 09:09:54 and `Reconectado.` at 09:10:07, about 3 s after the cable returned.
+drop at 09:09:54 and `Reconectado.` at 09:10:07, 13 s later including about 10 s unplugged.
 Windows offered 1280 × 720 at 120 Hz on the Zenden monitor. Steps 4 (grace expiry)
 and the Wi-Fi drop are NOT_EXECUTED.
 
