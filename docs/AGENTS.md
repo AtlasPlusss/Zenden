@@ -133,7 +133,8 @@ contracts. Coordinate/obtain approval when approved contracts are affected. Revi
 status/diff/scope, validate, check secrets and stage explicit paths before committing;
 do not blindly git add . or fabricate attribution. No empty administrative commits.
 Pull request descriptions must not include tool attribution lines such as
-"Generated with Claude Code" (owner rule, 2026-12-29).
+"Generated with Claude Code", and commits must not carry a Co-Authored-By trailer
+for the agent (owner rules, 2026-12-29).
 
 Use SemVer MAJOR.MINOR.PATCH, with alpha/beta/rc as appropriate, and authorized vX.Y.Z
 release tags. Document compatibility explicitly during 0.x. Keep component versions
